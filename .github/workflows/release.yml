@@ -1,0 +1,74 @@
+name: Release
+# A release is a tag vX.Y.Z pushed to this repository (README, "How to release"). For each app in targets.json
+# this opens a pull request into the app's base branch that replaces its copy of logic.ts with the released one
+# and, when the major changed, moves the @vN ref of its calling workflow (scripts/release.mjs). Nothing is pushed
+# to an app's base branch and nothing is merged: pull requests only.
+#
+# Only a full version starts it. Moving the major tag (v1) does not: it matches no pattern below, and the script
+# refuses any tag that is not vX.Y.Z.
+#
+# One secret, RELEASE_TOKEN: a fine-grained token that can write a branch and open a pull request in each app
+# listed in targets.json (Contents, Pull requests and Workflows, read and write; Workflows because a new major
+# changes the app's calling workflow file). Without it the run stops and says so.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A release is a commit of main. A tag put anywhere else releases nothing.
+      - name: Check the tag is on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::$GITHUB_REF_NAME is not on main, so it is not released. Tag a commit of main."; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      # What is released is what passed: the same check a pull request gets, on the tagged commit.
+      - run: npm run check
+
+      - name: Check the token exists
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          [ -n "$RELEASE_TOKEN" ] || { echo "::error::RELEASE_TOKEN is not set as a repository secret, so no pull request can be opened in the apps (README, How to release)."; exit 1; }
+
+      - name: Open the pull requests in the apps
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh auth setup-git
+          set +e
+          set -uo pipefail
+          # The account goes to the run's summary whether or not an app failed; the step then fails if one did.
+          node scripts/release.mjs --tag "$TAG" | tee "$RUNNER_TEMP/release.txt"
+          status="${PIPESTATUS[0]}"
+          {
+            echo "## Release $TAG"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/release.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

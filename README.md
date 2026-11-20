@@ -1,2 +1,303 @@
 # error-triage
-Shared automatic error triage for A360 and the Manufacturing Tool
+
+Shared automatic error triage for A360 and, later, the Manufacturing Tool.
+
+## What this is
+
+An app writes every error a person is shown to an error log. Every quarter hour the app's own function groups
+the new rows by what they have in common (a fingerprint) and sends each new group to GitHub. A workflow then runs
+Claude Code on the app's code: it finds the cause, writes a failing test where it can, makes the smallest fix and
+opens a pull request for review, or an issue with what it found when it cannot. The workflow tells the app's
+function the outcome, so the app can show a link beside each error.
+
+Nothing merges on its own. A pull request from the triage is reviewed and merged like any other change.
+
+This repository holds the half of that which is the same for every app, so that the apps stay in step. It names
+no app. Everything that differs from one app to the next reaches it as a value the app passes in.
+
+## What lives here and what stays in each app
+
+Here, the same for every app:
+
+| File | What it is |
+|---|---|
+| `src/logic.ts` | The pure logic of the app's function: the fingerprint, the grouping, what GitHub receives, which groups are sent and which are only counted, and the callback. It takes the app's values as a `TriageApp`. Each app runs a copy of this file, replaced by a pull request on every release |
+| `.github/workflows/triage.yml` | The reusable workflow (`on: workflow_call`) that does the work for one error group |
+| `prompt/PROMPT.template.md` | What Claude is told, as a template with named placeholders |
+| `scripts/triage-render.mjs` | Fills the template from the app's config and prompt parts, and builds the list of tools Claude may use |
+| `scripts/triage-outcome.mjs` | Decides between a pull request and an issue and writes its body |
+| `scripts/release.mjs`, `targets.json`, `.github/workflows/release.yml` | The release: a pull request into each listed app |
+| `fixtures/example-app/` | A made-up app (config, prompt parts, `TriageApp`, calling workflow) that the tests run on, and a pattern to copy |
+
+In each app, and never here:
+
+| What | Where A360 keeps it |
+|---|---|
+| The triage config, one small JSON file | `tools/triage/config.json` |
+| The app's eight paragraphs of the prompt | `tools/triage/prompt/*.md` |
+| The calling workflow: the trigger, the concurrency group, the permissions and the app's values | `.github/workflows/error-triage.yml` |
+| The app's `TriageApp` | `supabase/functions/error-triage/app.ts` |
+| The function's wiring: the tables, the GitHub call, the environment | `supabase/functions/error-triage/index.ts` |
+| The generated copy of `logic.ts` | `supabase/functions/error-triage/logic.ts` |
+| The tables, the schedule, the secrets, the page that shows the result, the app's triage document | The app's migrations, settings and docs |
+
+## How an app adopts it
+
+### 1. The calling workflow
+
+Add `.github/workflows/error-triage.yml` to the app. This is the whole file for an app that installs with npm
+(`fixtures/example-app/error-triage.yml` is one for an app that does not):
+
+```yaml
+name: Error triage
+on:
+  repository_dispatch:
+    types: [error-triage]
+
+concurrency:
+  group: error-triage-${{ github.event.client_payload.fingerprint }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+
+jobs:
+  triage:
+    uses: Allied-Steel-Buildings/error-triage/.github/workflows/triage.yml@v1
+    with:
+      # Always the same ref as after the @ above.
+      shared-ref: v1
+      fingerprint: ${{ github.event.client_payload.fingerprint }}
+      payload: ${{ toJson(github.event.client_payload) }}
+      caller-workflow: error-triage.yml
+      base-branch: uat
+      config: tools/triage/config.json
+      docs: docs/ERROR-TRIAGE.md
+      # {0} is where the TRIAGE_RESULT_REF secret below goes.
+      result-url: https://{0}.supabase.co/functions/v1/error-triage/result
+      bot: my-app-error-triage
+      node-version: '24'
+      install-command: npm ci
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      TRIAGE_CALLBACK_SECRET: ${{ secrets.TRIAGE_CALLBACK_SECRET }}
+      TRIAGE_GITHUB_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN }}
+      TRIAGE_RESULT_REF: ${{ secrets.SUPABASE_PROJECT_REF_UAT }}
+      TRIAGE_SHARED_TOKEN: ${{ secrets.TRIAGE_SHARED_TOKEN }}
+```
+
+The inputs:
+
+| Input | Needed | What it is |
+|---|---|---|
+| `shared-ref` | yes | The ref of this repository the scripts and the template are taken from. Always the same as after the `@` in `uses`. GitHub does not tell a reusable workflow which ref it was called at, so the app says it twice; a release that changes the major changes both |
+| `payload` | yes | The error group as JSON, as the function sent it |
+| `fingerprint` | no, but an empty one stops the run | The eight hex characters naming the group |
+| `caller-workflow` | yes | The file name of the calling workflow; its runs today are counted against the daily cap |
+| `base-branch` | yes | The branch Claude works on and the pull request goes into |
+| `config` | yes | The path of the app's triage config |
+| `docs` | yes | The path of the app's triage document, named in messages. The same as `docs` in the config |
+| `result-url` | yes | The address the outcome is posted to, with `{0}` where the `TRIAGE_RESULT_REF` secret goes |
+| `bot` | yes | The name the pull request's commit is made under |
+| `node-version` | yes | The Node version for the app's checks, the shared scripts and Claude Code |
+| `install-command` | yes | What installs the app's dependencies, for example `npm ci` |
+| `cache` | no, `npm` | The package manager whose downloads are cached: `npm`, `yarn` or `pnpm`. Pass `''` for an app with none of those |
+| `daily-cap` | no, `5` | At most this many runs a day |
+| `shared-repo` | no | This repository. Only a fork or a rename changes it |
+
+The secrets, all optional so that a missing one is reported by the step that needs it:
+
+| Secret | What it is |
+|---|---|
+| `ANTHROPIC_API_KEY` | The key Claude Code runs with |
+| `TRIAGE_CALLBACK_SECRET` | The shared secret the app's function checks on the outcome; the same value in the app's function settings |
+| `TRIAGE_GITHUB_TOKEN` | A fine-grained token for the app's repository (Contents, Pull requests, Issues: read and write), so the pull request it opens runs CI. Without it the workflow's own token is used and the pull request opens but starts no checks |
+| `TRIAGE_RESULT_REF` | The secret part of the result address |
+| `TRIAGE_SHARED_TOKEN` | A fine-grained token that can read this repository (Contents: read-only). Needed while this repository is private, because the app's own workflow token cannot check out another private repository |
+
+Two settings are needed once, because this repository is private:
+
+1. In this repository: Settings, Actions, General, Access, "Accessible from repositories in the
+   'Allied-Steel-Buildings' organization". Without it the app cannot call the workflow at all.
+2. In the app: the `TRIAGE_SHARED_TOKEN` secret above.
+
+### 2. The config
+
+One JSON file in the app, at the path the `config` input names:
+
+```json
+{
+  "app": "Example App",
+  "repo": "Example-Org/example-app",
+  "docs": "docs/error-triage.md",
+  "resultsPage": "the Errors tab at /admin/errors",
+  "codeFolders": ["web", "api"],
+  "checks": ["make typecheck", "make test *"],
+  "prompt": {
+    "parts": "prompt",
+    "routeExample": "/jobs/:id",
+    "runOneTest": "Run it by file: `make test FILE=<file>`. Never run the whole suite.",
+    "exampleChecks": ["make typecheck: exit 0", "make test FILE=web/jobs/save.test.js: exit 0"],
+    "exampleNotRun": ["api/tests/db: no database here, runs in CI"],
+    "exampleFiles": ["web/jobs/save.js", "web/jobs/save.test.js"]
+  }
+}
+```
+
+- `app`: the app's name as Claude and people read it.
+- `repo`: the app's repository, `owner/name`.
+- `docs`: the path of the app's triage document; the first line of every pull request and issue names it.
+- `resultsPage`: where a person sees the result, as the footer says it: "the Errors tab at /admin/errors shows
+  this link beside every row of the group".
+- `codeFolders`: the folders the app's code is in. The prompt part `about.md` should name each.
+- `checks`: the commands Claude may run, one rule each, with `*` for "anything after this". Each is one plain
+  command: no brackets, no commas, no line breaks, and it starts with the command's name. A change to this list
+  is a change to what Claude is allowed to run, so review it as one.
+- `prompt.parts`: the folder of the prompt parts, beside the config.
+- `prompt.routeExample`, `prompt.runOneTest`, `prompt.exampleChecks`, `prompt.exampleNotRun`,
+  `prompt.exampleFiles`: the app's own examples inside the prompt.
+
+A missing value stops the run with a plain reason. Nothing falls back to another app's values.
+
+### 3. The prompt parts
+
+Eight short Markdown files in the `prompt.parts` folder. Each is dropped into the template where its name
+appears, so most are a phrase or a short list, not a page. `fixtures/example-app/prompt/` has a small set and
+`fixtures/example-app/PROMPT.expected.md` shows the whole prompt they make.
+
+| File | What it says |
+|---|---|
+| `about.md` | What the app is and where its code is, as the end of a sentence |
+| `payload-kinds.md` | The kinds of error the app reports and what each means |
+| `payload-record.md` | What `record_module` and `record_id` are in this app |
+| `payload-server-ref.md` | What `server_ref` is and where it is written |
+| `code-path.md` | A list: where the page for a route is, where reads and writes live, where server errors come from |
+| `tests.md` | How the app's tests are laid out and run |
+| `rules.md` | A list: the app's own rules a fix must follow |
+| `checks.md` | A list: the checks to run before finishing, matching `checks` in the config |
+
+A part the template does not use, or a part the template asks for that is missing, stops the run: the function
+is told "The triage run did not finish" with the run's link, and the group is sent again the next time the error
+is seen, a day or more later. To see the
+prompt an app's config and parts make before merging a change to them, run the renderer from a checkout of this
+repository:
+
+`node scripts/triage-render.mjs prompt /path/to/app/tools/triage/config.json prompt/PROMPT.template.md uat`
+
+### 4. The function
+
+The app's function is its own: it reads its own tables and holds its own secrets. It needs three files.
+
+`logic.ts`: the copy of `src/logic.ts` from here. Do not write it by hand and do not edit it. Add the app to
+`targets.json` (see "How to release") and the next release opens the pull request that puts it there.
+
+`app.ts`: the app's `TriageApp`.
+
+```ts
+import type { TriageApp } from './logic.ts';
+
+export const TRIAGE_APP: TriageApp = {
+  // owner/name: where the dispatch goes, and the only repository a callback's links may point at.
+  repo: 'Example-Org/example-app',
+  // The event_type of the repository_dispatch; the calling workflow listens for it.
+  event: 'error-triage',
+  // A path segment starting with one of these is an id, like a number or a UUID.
+  idPrefixes: ['demo-'],
+  // A build label ending with this was made on a developer's machine; its errors are never sent.
+  localBuildSuffix: '(local)',
+};
+```
+
+`index.ts`: the wiring. It builds a `TriageDeps` (the `TriageApp`, a `TriageStore` over the app's two tables, a
+`dispatch` that posts to GitHub or `null` when there is no token, the callback secret, a constant-time compare, the
+clock) and passes each request to `handle`. A360's is the one to read.
+
+`repo` is in two places, the config and `app.ts`, because a deployed function cannot read the config. Keep a test
+in the app that compares them (`src/logic.test.ts` here does it for the example app).
+
+### 5. What the app must own
+
+- Two tables: the error log, with a fingerprint and a triaged-at time on each row, and one triage row per
+  fingerprint (`TriageErrorRow` and `TriageRow` in `logic.ts` are their shapes). Row level security on both.
+- A schedule that posts `{ "action": "run" }` to the function every 15 minutes with the service key.
+- The function's secrets: a GitHub token that may send a `repository_dispatch` to the app's repository, and
+  `TRIAGE_CALLBACK_SECRET`.
+- The repository secrets the calling workflow passes on (the table above).
+- A page that shows each group's status and link, and a triage document at the `docs` path.
+
+## How to release
+
+A release is a tag `vX.Y.Z` on `main`, and moving the major tag `v1` to it. Apps call the workflow at `@v1`, so
+moving `v1` is what makes them run the new workflow, scripts and template.
+
+1. Merge the change into `main` by pull request. `npm run check` must pass. Only a commit of `main` can be
+   released; a tag anywhere else stops the release.
+2. Choose the number. Patch or minor when an app needs to change nothing. A new major when an app must change
+   something to keep working: an input or a secret renamed or removed, a new required input, a `TriageApp` or a
+   config value added or changed.
+3. Tag and push the version:
+   `git checkout main && git pull && git tag v1.0.1 && git push origin v1.0.1`
+4. Move the major tag to the same commit:
+   `git tag -f v1 v1.0.1 && git push -f origin v1`
+   For a new major, create the new tag instead (`git tag v2 v2.0.0 && git push origin v2`) and leave `v1` where
+   it is, so apps that have not moved keep working.
+5. Pushing the version starts `.github/workflows/release.yml`. For each app in `targets.json` it opens a pull
+   request into the app's base branch that replaces the app's `logic.ts` with the released one and, when the
+   major changed, moves `@vN` and `shared-ref` in the app's calling workflow. An app already in step gets no pull
+   request. Nothing is ever pushed to an app's `uat` or `main`: pull requests only, reviewed and merged in the app.
+
+Moving `v1` on its own starts nothing: only a full version does.
+
+`targets.json` lists the apps. For each: `repo`, `base` (the branch the pull request goes into), `logic` (where
+the app's copy of `logic.ts` is) and `caller` (its calling workflow). Today it lists A360 only. The Manufacturing
+Tool is added once its owner agrees.
+
+The release needs one secret in this repository, `RELEASE_TOKEN`: a fine-grained token for each app in
+`targets.json` with Contents, Pull requests and Workflows, read and write (Workflows because a new major changes
+the app's calling workflow file, and GitHub refuses that push without it). No secret is kept in the repository's
+files.
+
+A release never takes an app back: an app already calling a later major (`@v2` or `@v2.0.0`), or whose `logic.ts`
+says it was generated from a later release, gets nothing from an older one. (An app that pins the workflow to a
+bare commit and still holds a hand-written `logic.ts` gives the release nothing to read its version from; keep
+callers on `@vN`.) Running the release again for the same tag rebuilds its branch in the app from the base
+branch, so do not add commits to an `error-triage/<tag>` branch by hand.
+
+To see what a release would do without touching anything:
+
+`node scripts/release.mjs --tag v1.0.1 --dry-run --local Allied-Steel-Buildings/A360=/path/to/A360`
+
+Two things reach an app at different times. The workflow, the scripts and the template change for every app the
+moment `v1` moves. `logic.ts` changes in an app only when the app merges the release's pull request and deploys.
+So a release must work with the `logic.ts` of the release before it; the payload's field names in particular are
+a contract between the two.
+
+## The rule every change here must keep
+
+Inherited from A360 ADR 0023. GitHub runs a `repository_dispatch` with the workflow file of the app's default
+branch (`main`) against a checkout of the base branch (`uat`). So for as long as a change is on `uat` and not yet
+on `main`, the old calling workflow runs on the new files.
+
+What that means here:
+
+- Within a major, never remove or rename an input or a secret, never make an optional one required, and never
+  make the workflow need something new from the app's config, parts or `TriageApp`. An app's `main` may call with
+  yesterday's inputs against a `uat` that has today's config, and the other way round.
+- A change that breaks that is a new major. The app's `main` keeps calling the old major, which still works on
+  its own tag, until the pull request that moves it reaches `main`. The app's config and parts on `uat` must suit
+  both majors for that time, so make config changes additive: add the new value first, remove the old one after
+  `main` has moved.
+- The same holds inside an app: its calling workflow on `main` and its config on `uat` are read together.
+
+## Working here
+
+- `npm ci`, then `npm run check`: the typecheck (TypeScript strict) and every test. CI runs it on each pull
+  request, with actionlint over the workflows.
+- The tests run on the made-up app in `fixtures/example-app`. A test fails when a shared file names an app.
+- To change what Claude is told, change `prompt/PROMPT.template.md` and `fixtures/example-app/PROMPT.expected.md`
+  in the same pull request, so the change is read as a prompt and not only as a template.
+- Do not reformat `src/logic.ts`: each app holds a copy, and a reformat is a pull request in every app.
+- Never commit to `main`; work on a branch and open a pull request. Conventional Commit titles.

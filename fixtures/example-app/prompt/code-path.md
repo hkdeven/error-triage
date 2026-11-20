@@ -1,0 +1,2 @@
+- The page for the route is under `web/<area>/`; `web/routes.js` maps routes to pages.
+- A `server` kind with an `http_status` usually comes from a handler under `api/<area>/`.

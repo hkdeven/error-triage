@@ -1,0 +1,12 @@
+{
+  "source": "Allied-Steel-Buildings/error-triage",
+  "logic": "src/logic.ts",
+  "targets": [
+    {
+      "repo": "Allied-Steel-Buildings/A360",
+      "base": "uat",
+      "logic": "supabase/functions/error-triage/logic.ts",
+      "caller": ".github/workflows/error-triage.yml"
+    }
+  ]
+}

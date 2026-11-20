@@ -1,0 +1,2 @@
+- `make typecheck`
+- `make test FILE=<every test file you touched>`

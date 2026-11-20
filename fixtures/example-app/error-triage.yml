@@ -1,0 +1,44 @@
+name: Error triage
+# The made-up example app's calling workflow: what an app keeps at .github/workflows/error-triage.yml. It holds
+# the trigger, the concurrency group, the permissions and the app's own values; the work is in the shared
+# reusable workflow. scripts/triage-render.test.mjs checks that it passes every input that workflow requires.
+on:
+  repository_dispatch:
+    types: [example-triage]
+
+concurrency:
+  group: error-triage-${{ github.event.client_payload.fingerprint }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+
+jobs:
+  triage:
+    uses: Allied-Steel-Buildings/error-triage/.github/workflows/triage.yml@v1
+    with:
+      # Always the same ref as after the @ above; a release that changes the major changes both.
+      shared-ref: v1
+      fingerprint: ${{ github.event.client_payload.fingerprint }}
+      payload: ${{ toJson(github.event.client_payload) }}
+      caller-workflow: error-triage.yml
+      base-branch: main
+      config: triage/config.json
+      docs: docs/error-triage.md
+      # {0} is where the TRIAGE_RESULT_REF secret below goes.
+      result-url: https://{0}.example.test/functions/error-triage/result
+      bot: example-error-triage
+      node-version: '24'
+      install-command: make install
+      # This app does not install with npm, so nothing is cached.
+      cache: ''
+      daily-cap: 5
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      TRIAGE_CALLBACK_SECRET: ${{ secrets.TRIAGE_CALLBACK_SECRET }}
+      TRIAGE_GITHUB_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN }}
+      TRIAGE_RESULT_REF: ${{ secrets.EXAMPLE_PROJECT_REF }}
+      TRIAGE_SHARED_TOKEN: ${{ secrets.TRIAGE_SHARED_TOKEN }}

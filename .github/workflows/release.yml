@@ -58,9 +58,11 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
-          gh auth setup-git
+          set -uo pipefail
+          gh auth setup-git || exit 1
+          # The account goes to the run's summary whether or not an app failed; the step then fails if one did.
           node scripts/release.mjs --tag "$TAG" | tee "$RUNNER_TEMP/release.txt"
+          status="${PIPESTATUS[0]}"
           {
             echo "## Release $TAG"
             echo
@@ -68,3 +70,4 @@ jobs:
             cat "$RUNNER_TEMP/release.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

@@ -12,8 +12,10 @@ import {
   branchFor,
   bumpCaller,
   generatedCopy,
+  laterThan,
   NOTICE_MARK,
   noticeFor,
+  noticeTag,
   parseTag,
   planTarget,
   readArgs,
@@ -157,6 +159,40 @@ test('an app already on a later major is never taken back by a patch to an older
   const dir = appFolder({ caller: callerAt('v2') });
   const out = release({ tag: 'v1.9.1', config: CONFIG, logicSource: LOGIC, dryRun: true, locals: { [TARGET.repo]: dir } });
   assert.deepEqual(out, [{ repo: TARGET.repo, result: 'in step' }]);
+});
+
+test('no way back: a caller pinned to a later full version, a copy generated from a later release, or an old tag run again', () => {
+  const args = { target: TARGET, source: SOURCE, logicPath: 'src/logic.ts', logicSource: LOGIC };
+  // Pinned to a full version of a later major.
+  assert.equal(bumpCaller(callerAt('v2.0.0'), SOURCE, 'v1').ahead, true);
+  assert.deepEqual(
+    planTarget({ ...args, tag: 'v1.9.1', files: { logic: 'export const newer = 2;\n', caller: callerAt('v2.0.0') } }).writes,
+    [],
+  );
+  // The copy says it came from a later release: the caller missing, pinned to a commit, or on the same major.
+  const newer = generatedCopy('export const newer = 2;\n', { source: SOURCE, tag: 'v2.1.0', path: 'src/logic.ts' });
+  for (const caller of [null, callerAt('0123456789abcdef0123456789abcdef01234567'), callerAt('v1')]) {
+    const plan = planTarget({ ...args, tag: 'v1.9.1', files: { logic: newer, caller } });
+    assert.deepEqual(plan.writes, [], String(caller));
+    assert.ok(plan.notes.some((n) => /was generated from v2\.1\.0, a later release than v1\.9\.1/.test(n)));
+  }
+  // Within a major: v1.0.1 run again after the app took v1.1.0.
+  const held = generatedCopy('export const newer = 2;\n', { source: SOURCE, tag: 'v1.1.0', path: 'src/logic.ts' });
+  assert.deepEqual(planTarget({ ...args, tag: 'v1.0.1', files: { logic: held, caller: callerAt('v1') } }).writes, []);
+  // And forwards still works.
+  assert.equal(planTarget({ ...args, tag: 'v1.1.1', files: { logic: held, caller: callerAt('v1') } }).writes.length, 1);
+  assert.equal(noticeTag(held), 'v1.1.0');
+  assert.equal(noticeTag(LOGIC), null);
+  assert.equal(laterThan('v1.10.0', 'v1.9.9'), true);
+  assert.equal(laterThan('v1.0.0', 'v1.0.0'), false);
+  assert.equal(laterThan('v1.9.9', 'v2.0.0'), false);
+});
+
+test('bumpCaller: a quoted shared-ref with a space after it is moved without a false note', () => {
+  const text = `    uses: ${SOURCE}/.github/workflows/triage.yml@v1\n      shared-ref: "v1" \n`;
+  const out = bumpCaller(text, SOURCE, 'v2');
+  assert.match(out.text, /shared-ref: "v2" \n/);
+  assert.deepEqual(out.notes, ['The calling workflow moves from @v1 to @v2.']);
 });
 
 test('bumpCaller: a shared-ref it cannot move (a variable, a value on the next line) is said, never left silently behind', () => {

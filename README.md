@@ -260,8 +260,8 @@ The release needs one secret in this repository, `RELEASE_TOKEN`: a fine-grained
 the app's calling workflow file, and GitHub refuses that push without it). No secret is kept in the repository's
 files.
 
-A release for an old major never takes back an app that has moved on: an app already calling `@v2` gets nothing
-from a `v1.x.y` release. Running the release again for the same tag rebuilds its branch in the app from the base
+A release never takes an app back: an app already calling a later major (`@v2` or `@v2.0.0`), or whose `logic.ts`
+says it was generated from a later release, gets nothing from an older one. Running the release again for the same tag rebuilds its branch in the app from the base
 branch, so do not add commits to an `error-triage/<tag>` branch by hand.
 
 To see what a release would do without touching anything:

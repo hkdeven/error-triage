@@ -85,6 +85,20 @@ export function withoutNotice(text) {
   return lines.slice(i).join('\n');
 }
 
+/** The release a generated copy says it came from (`v1.2.3`), or null for a file with no notice. */
+export function noticeTag(text) {
+  if (!text.startsWith(NOTICE_MARK)) return null;
+  return /^\/\/ Generated from \S+ at (v\d+\.\d+\.\d+) /m.exec(text.split('\n').slice(0, 3).join('\n'))?.[1] ?? null;
+}
+
+/** True when release `a` is later than release `b`. */
+export function laterThan(a, b) {
+  const x = parseTag(a);
+  const y = parseTag(b);
+  for (const k of ['major', 'minor', 'patch']) if (x[k] !== y[k]) return x[k] > y[k];
+  return false;
+}
+
 /** The released logic as an app holds it: the notice, an empty line, the file. */
 export function generatedCopy(logicSource, about) {
   return `${noticeFor(about)}\n${logicSource}`;
@@ -109,6 +123,17 @@ export function bumpCaller(text, source, majorRef) {
       changed: false,
       notes: [`It does not call ${source}'s workflow yet, so no ref was moved.`],
     };
+  // An app already on a later major is never taken back: a patch to an old major is not for it. This reads a
+  // moving major (v2) and a full version (v2.0.0) alike, and comes before anything else is decided.
+  const major = Number(majorRef.slice(1));
+  const later = found.filter((r) => Number(/^v(\d+)(?:\.\d+\.\d+)?$/.exec(r)?.[1] ?? -1) > major);
+  if (later.length)
+    return {
+      text,
+      changed: false,
+      ahead: true,
+      notes: [`It already calls the shared workflow at @${later.join(', @')}, a later major than ${majorRef}, so nothing was changed.`],
+    };
   const pinned = found.filter((r) => !/^v\d+$/.test(r));
   if (pinned.length)
     return {
@@ -117,16 +142,6 @@ export function bumpCaller(text, source, majorRef) {
       notes: [
         `It calls the shared workflow at ${pinned.join(', ')}, not at a moving major tag, so the ref was left for a person to move to ${majorRef}.`,
       ],
-    };
-  // An app already on a later major is never taken back: a patch to an old major is not for it.
-  const major = Number(majorRef.slice(1));
-  const later = found.filter((r) => Number(r.slice(1)) > major);
-  if (later.length)
-    return {
-      text,
-      changed: false,
-      ahead: true,
-      notes: [`It already calls the shared workflow at @${later.join(', @')}, a later major than ${majorRef}, so nothing was changed.`],
     };
   const from = [...new Set(found.filter((r) => r !== majorRef))];
   let out = text.replace(uses, (_, before) => `${before}${majorRef}`);
@@ -137,7 +152,7 @@ export function bumpCaller(text, source, majorRef) {
   if (from.length) notes.push(`The calling workflow moves from @${from.join(', @')} to @${majorRef}.`);
   else if (changed) notes.push(`The calling workflow's shared-ref now says ${majorRef}, like its uses line.`);
   // A shared-ref written any other way (on the next line, from a variable) cannot be moved here.
-  const refs = [...out.matchAll(/^\s*shared-ref:\s*(.*)$/gm)].map((m) => m[1].replace(/\s+#.*$/, '').replace(/^(['"])(.*)\1$/, '$2').trim());
+  const refs = [...out.matchAll(/^[ \t]*shared-ref:[ \t]*(.*)$/gm)].map((m) => m[1].replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2'));
   if (refs.some((r) => r !== majorRef))
     notes.push(`shared-ref is not written as a plain ${majorRef}; a person must make it name the same ref as the uses line.`);
   return { text: out, changed, notes };
@@ -157,10 +172,17 @@ export function planTarget({ target, tag, source, logicPath, logicSource, files 
     throw new Error(`${target.repo}: the release branch and the base branch are both ${branch}.`);
   const writes = [];
   const notes = [];
-  const bumped = files.caller === null ? null : bumpCaller(files.caller, source, majorRef);
+  let bumped = files.caller === null ? null : bumpCaller(files.caller, source, majorRef);
   const copy = generatedCopy(logicSource, { source, tag, path: logicPath });
+  // A copy generated from a later release than this one is never taken back, whatever the caller says: an old
+  // tag run again, or a patch to an old major, changes nothing in an app that has moved on.
+  const held = files.logic === null ? null : noticeTag(files.logic);
+  if (held && laterThan(held, tag)) {
+    notes.push(`${target.logic} was generated from ${held}, a later release than ${tag}, so nothing was changed.`);
+    bumped = { text: files.caller, changed: false, ahead: true, notes: [] };
+  }
   if (bumped?.ahead) {
-    // On a later major already: neither its caller nor its logic is taken back to this one.
+    // Ahead already: neither its caller nor its logic is taken back to this release.
   } else if (files.logic === null) {
     writes.push({ path: target.logic, content: copy, what: `adds the logic at ${tag} (the file was not there)` });
   } else if (withoutNotice(files.logic) !== logicSource) {

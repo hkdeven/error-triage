@@ -180,7 +180,8 @@ appears, so most are a phrase or a short list, not a page. `fixtures/example-app
 | `checks.md` | A list: the checks to run before finishing, matching `checks` in the config |
 
 A part the template does not use, or a part the template asks for that is missing, stops the run: the function
-is told "The triage run did not finish" with the run's link, and the group is sent again after a day. To see the
+is told "The triage run did not finish" with the run's link, and the group is sent again the next time the error
+is seen, a day or more later. To see the
 prompt an app's config and parts make before merging a change to them, run the renderer from a checkout of this
 repository:
 
@@ -232,7 +233,8 @@ in the app that compares them (`src/logic.test.ts` here does it for the example 
 A release is a tag `vX.Y.Z` on `main`, and moving the major tag `v1` to it. Apps call the workflow at `@v1`, so
 moving `v1` is what makes them run the new workflow, scripts and template.
 
-1. Merge the change into `main` by pull request. `npm run check` must pass.
+1. Merge the change into `main` by pull request. `npm run check` must pass. Only a commit of `main` can be
+   released; a tag anywhere else stops the release.
 2. Choose the number. Patch or minor when an app needs to change nothing. A new major when an app must change
    something to keep working: an input or a secret renamed or removed, a new required input, a `TriageApp` or a
    config value added or changed.
@@ -254,7 +256,13 @@ the app's copy of `logic.ts` is) and `caller` (its calling workflow). Today it l
 Tool is added once its owner agrees.
 
 The release needs one secret in this repository, `RELEASE_TOKEN`: a fine-grained token for each app in
-`targets.json` with Contents and Pull requests, read and write. No secret is kept in the repository's files.
+`targets.json` with Contents, Pull requests and Workflows, read and write (Workflows because a new major changes
+the app's calling workflow file, and GitHub refuses that push without it). No secret is kept in the repository's
+files.
+
+A release for an old major never takes back an app that has moved on: an app already calling `@v2` gets nothing
+from a `v1.x.y` release. Running the release again for the same tag rebuilds its branch in the app from the base
+branch, so do not add commits to an `error-triage/<tag>` branch by hand.
 
 To see what a release would do without touching anything:
 

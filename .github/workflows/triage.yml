@@ -346,4 +346,6 @@ jobs:
         with:
           name: triage-${{ inputs.fingerprint }}
           path: .triage
+          # The folder's name starts with a dot, and the action leaves such files out unless told.
+          include-hidden-files: true
           retention-days: 14

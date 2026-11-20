@@ -139,6 +139,60 @@ test('bumpCaller: a caller pinned to something else, calling another repository,
   assert.equal(bumpCaller(other, SOURCE, 'v2').text, other);
 });
 
+test('an app already on a later major is never taken back by a patch to an older one: no ref, no logic, no pull request', () => {
+  const back = bumpCaller(callerAt('v2'), SOURCE, 'v1');
+  assert.equal(back.text, callerAt('v2'));
+  assert.equal(back.changed, false);
+  assert.equal(back.ahead, true);
+  assert.match(back.notes[0], /already calls the shared workflow at @v2, a later major than v1/);
+  const plan = planTarget({
+    target: TARGET,
+    tag: 'v1.9.1',
+    source: SOURCE,
+    logicPath: 'src/logic.ts',
+    logicSource: LOGIC,
+    files: { logic: 'export const newer = 2;\n', caller: callerAt('v2') },
+  });
+  assert.deepEqual(plan.writes, []);
+  const dir = appFolder({ caller: callerAt('v2') });
+  const out = release({ tag: 'v1.9.1', config: CONFIG, logicSource: LOGIC, dryRun: true, locals: { [TARGET.repo]: dir } });
+  assert.deepEqual(out, [{ repo: TARGET.repo, result: 'in step' }]);
+});
+
+test('bumpCaller: a shared-ref it cannot move (a variable, a value on the next line) is said, never left silently behind', () => {
+  for (const value of ['${{ vars.TRIAGE_REF }}', '>-\n        v1']) {
+    const text = `    uses: ${SOURCE}/.github/workflows/triage.yml@v1\n    with:\n      shared-ref: ${value}\n`;
+    const out = bumpCaller(text, SOURCE, 'v2');
+    assert.match(out.text, /triage\.yml@v2\n/);
+    assert.ok(out.notes.some((n) => /shared-ref is not written as a plain v2; a person must/.test(n)), value);
+  }
+  assert.equal(bumpCaller(callerAt('v1'), SOURCE, 'v2').notes.length, 1, 'a plain one needs no such note');
+});
+
+test('one app that fails does not stop the next, and is reported as failed', () => {
+  const second = { ...TARGET, repo: 'Example-Org/second-app' };
+  const app = appFolder();
+  const run = (cmd, args) => {
+    if (cmd === 'git' && args[0] === 'clone') {
+      if (args.includes('https://github.com/Example-Org/example-app.git')) throw new Error('clone refused');
+      cpSync(app, args.at(-1), { recursive: true });
+    }
+    if (cmd === 'gh' && args[1] === 'create') return 'https://github.com/Example-Org/second-app/pull/1\n';
+    return '';
+  };
+  const out = release({
+    tag: 'v1.0.0',
+    config: { ...CONFIG, targets: [TARGET, second] },
+    logicSource: LOGIC,
+    run,
+    workdir: mkdtempSync(join(tmpdir(), 'release-work-')),
+  });
+  assert.deepEqual(out, [
+    { repo: TARGET.repo, result: 'failed', error: 'clone refused' },
+    { repo: second.repo, result: 'opened', url: 'https://github.com/Example-Org/second-app/pull/1' },
+  ]);
+});
+
 test('planTarget: the logic is replaced under the notice; an app in step gets nothing; a missing file is said', () => {
   const args = { target: TARGET, tag: 'v1.2.3', source: SOURCE, logicPath: 'src/logic.ts', logicSource: LOGIC };
   const copy = generatedCopy(LOGIC, { source: SOURCE, tag: 'v1.2.3', path: 'src/logic.ts' });

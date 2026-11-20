@@ -118,6 +118,16 @@ export function bumpCaller(text, source, majorRef) {
         `It calls the shared workflow at ${pinned.join(', ')}, not at a moving major tag, so the ref was left for a person to move to ${majorRef}.`,
       ],
     };
+  // An app already on a later major is never taken back: a patch to an old major is not for it.
+  const major = Number(majorRef.slice(1));
+  const later = found.filter((r) => Number(r.slice(1)) > major);
+  if (later.length)
+    return {
+      text,
+      changed: false,
+      ahead: true,
+      notes: [`It already calls the shared workflow at @${later.join(', @')}, a later major than ${majorRef}, so nothing was changed.`],
+    };
   const from = [...new Set(found.filter((r) => r !== majorRef))];
   let out = text.replace(uses, (_, before) => `${before}${majorRef}`);
   // shared-ref: v1, 'v1' or "v1", whatever follows on the line.
@@ -126,6 +136,10 @@ export function bumpCaller(text, source, majorRef) {
   const notes = [];
   if (from.length) notes.push(`The calling workflow moves from @${from.join(', @')} to @${majorRef}.`);
   else if (changed) notes.push(`The calling workflow's shared-ref now says ${majorRef}, like its uses line.`);
+  // A shared-ref written any other way (on the next line, from a variable) cannot be moved here.
+  const refs = [...out.matchAll(/^\s*shared-ref:\s*(.*)$/gm)].map((m) => m[1].replace(/\s+#.*$/, '').replace(/^(['"])(.*)\1$/, '$2').trim());
+  if (refs.some((r) => r !== majorRef))
+    notes.push(`shared-ref is not written as a plain ${majorRef}; a person must make it name the same ref as the uses line.`);
   return { text: out, changed, notes };
 }
 
@@ -143,8 +157,11 @@ export function planTarget({ target, tag, source, logicPath, logicSource, files 
     throw new Error(`${target.repo}: the release branch and the base branch are both ${branch}.`);
   const writes = [];
   const notes = [];
+  const bumped = files.caller === null ? null : bumpCaller(files.caller, source, majorRef);
   const copy = generatedCopy(logicSource, { source, tag, path: logicPath });
-  if (files.logic === null) {
+  if (bumped?.ahead) {
+    // On a later major already: neither its caller nor its logic is taken back to this one.
+  } else if (files.logic === null) {
     writes.push({ path: target.logic, content: copy, what: `adds the logic at ${tag} (the file was not there)` });
   } else if (withoutNotice(files.logic) !== logicSource) {
     const hadNotice = files.logic.startsWith(NOTICE_MARK);
@@ -158,10 +175,9 @@ export function planTarget({ target, tag, source, logicPath, logicSource, files 
   } else {
     notes.push(`${target.logic} already holds this logic, so it was left as it is.`);
   }
-  if (files.caller === null) {
+  if (bumped === null) {
     notes.push(`${target.caller} is not there, so no ref was moved.`);
   } else {
-    const bumped = bumpCaller(files.caller, source, majorRef);
     notes.push(...bumped.notes);
     if (bumped.changed)
       writes.push({ path: target.caller, content: bumped.text, what: `calls the shared workflow at ${majorRef}` });
@@ -193,7 +209,7 @@ function runCommand(cmd, args, opts = {}) {
 
 /**
  * The release for every target. `locals` maps owner/name to a folder (dry run only). `run` is the command runner,
- * `log` takes each line of the account. Answers one result per target: 'opened', 'updated', 'in step' or 'would open'.
+ * `log` takes each line of the account. Answers one result per target: 'opened', 'updated', 'in step', 'would open' or 'failed'.
  */
 export function release({ tag, config, logicSource, dryRun = false, locals = {}, run = runCommand, log = () => {}, workdir }) {
   parseTag(tag);
@@ -202,6 +218,8 @@ export function release({ tag, config, logicSource, dryRun = false, locals = {},
     throw new Error('--local is for --dry-run only: a real release starts from a fresh clone of the base branch.');
   const results = [];
   for (const target of targets) {
+    // One app that cannot be reached or pushed to does not stop the others; it is reported as failed.
+    try {
     log(`\n${target.repo} (into ${target.base})`);
     let dir = locals[target.repo];
     if (dir) {
@@ -267,6 +285,11 @@ export function release({ tag, config, logicSource, dryRun = false, locals = {},
     }
     log(`  pull request: ${url}`);
     results.push({ repo: target.repo, result: open ? 'updated' : 'opened', url });
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      log(`  failed: ${error}`);
+      results.push({ repo: target.repo, result: 'failed', error });
+    }
   }
   return results;
 }
@@ -303,6 +326,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       log: (line) => process.stdout.write(`${line}\n`),
     });
     process.stdout.write(`\n${results.map((r) => `${r.repo}: ${r.result}${r.url ? ` ${r.url}` : ''}`).join('\n')}\n`);
+    if (results.some((r) => r.result === 'failed')) process.exit(1);
   } catch (e) {
     process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
     process.exit(1);

@@ -8,7 +8,8 @@ name: Release
 # refuses any tag that is not vX.Y.Z.
 #
 # One secret, RELEASE_TOKEN: a fine-grained token that can write a branch and open a pull request in each app
-# listed in targets.json (Contents and Pull requests, read and write). Without it the run stops and says so.
+# listed in targets.json (Contents, Pull requests and Workflows, read and write; Workflows because a new major
+# changes the app's calling workflow file). Without it the run stops and says so.
 on:
   push:
     tags:
@@ -28,7 +29,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      # A release is a commit of main. A tag put anywhere else releases nothing.
+      - name: Check the tag is on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::$GITHUB_REF_NAME is not on main, so it is not released. Tag a commit of main."; exit 1; }
 
       - uses: actions/setup-node@v4
         with:

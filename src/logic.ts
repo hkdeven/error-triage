@@ -1,12 +1,12 @@
 /**
- * The pure parts of the error-triage Edge Function (29 October 2026; docs/ERROR-TRIAGE.md), tested by
- * packages/sync/src/errorTriage.test.ts: the fingerprint of an error_log row, the grouping of a run's rows, what the
- * GitHub repository_dispatch carries, which groups to send and which only to count, and the workflow's callback.
- * Nothing here touches Deno, Supabase or the network; index.ts wires those in through TriageDeps.
+ * The pure parts of an app's error-triage function (the shared error-triage repository, src/logic.ts, tested by
+ * src/logic.test.ts there): the fingerprint of an error_log row, the grouping of a run's rows, what the GitHub
+ * repository_dispatch carries, which groups to send and which only to count, and the workflow's callback.
+ * Nothing here touches Deno, a database or the network; the app's index.ts wires those in through TriageDeps.
  *
- * App-neutral (20 November 2026, ADR 0023): nothing here names an app, a repository, a table or a folder. What
- * differs from one app to the next arrives as a TriageApp (app.ts holds this app's), so the file can be lifted into
- * the shared error-triage repository unchanged.
+ * App-neutral: nothing here names an app, a repository, a table or a folder. What differs from one app to the
+ * next arrives as a TriageApp (the app's app.ts holds its own). Each app's function runs a copy of this file,
+ * replaced by a pull request from the shared repository's release, never edited in the app.
  *
  * Statuses: new (grouped, nothing sent: no GitHub token, the send failed, or the workflow said the day's cap was
  * reached) > dispatched (GitHub has it) > pr_open (a pull request waits for review) or issue_open (Claude could not

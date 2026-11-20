@@ -1,16 +1,14 @@
 #!/usr/bin/env node
-// The last step of the triage workflow (.github/workflows/triage.yml) before GitHub is touched (29 October 2026,
-// docs/ERROR-TRIAGE.md): reads the dispatch payload, Claude's outcome and explanation, Claude's own JSON answer and
-// the diff, decides whether the run opens a pull request or an issue, and writes the body for it.
+// The last step of the triage workflow (.github/workflows/triage.yml) before GitHub is touched: reads the
+// dispatch payload, Claude's outcome and explanation, Claude's own JSON answer and the diff, decides whether the
+// run opens a pull request or an issue, and writes the body for it.
 //
-//   node tools/scripts/triage-outcome.mjs <folder> [<config.json>]
+//   node scripts/triage-outcome.mjs <folder> <config.json>
 //
-// App-neutral (20 November 2026, ADR 0023): the two things a body says that differ from one app to the next come
-// from the app's triage config, the second argument: `docs` is the path of the app's triage document, `resultsPage`
-// is where a person sees the result, as the footer names it. Without either the script stops with exit 1 and
-// writes nothing. The config's path defaults to tools/triage/config.json, the place every app keeps it, so the
-// workflow as it was before the split (`node tools/scripts/triage-outcome.mjs .triage`), which still runs from
-// the default branch until this reaches it, keeps working.
+// App-neutral: the two things a body says that differ from one app to the next come from the app's triage config,
+// the second argument: `docs` is the path of the app's triage document, `resultsPage` is where a person sees the
+// result, as the footer names it. Without either, or without a config, the script stops with exit 1 and writes
+// nothing; no path and no value is assumed for an app.
 //
 // Reads from the folder: payload.json (the repository_dispatch client_payload), outcome.json and explanation.md
 // (written by Claude, either may be missing), claude.json (the `--output-format json` answer, may be missing or not
@@ -213,9 +211,6 @@ export function summaryOf(outcome, kind) {
   );
 }
 
-/** Where every app keeps its triage config, when the command line names none. */
-export const DEFAULT_CONFIG = 'tools/triage/config.json';
-
 /** The app's words from its triage config file: `docs` and `resultsPage`. A missing or broken file gives neither. */
 export function appFromConfig(path) {
   const config = readJson(path);
@@ -241,7 +236,7 @@ export function run(dir, app) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const dir = process.argv[2] ?? '.triage';
   try {
-    const out = run(dir, appFromConfig(process.argv[3] ?? DEFAULT_CONFIG));
+    const out = run(dir, appFromConfig(process.argv[3] ?? ''));
     for (const [k, v] of Object.entries(out)) process.stdout.write(`${k}=${v}\n`);
   } catch (e) {
     process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);

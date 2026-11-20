@@ -1,0 +1,16 @@
+{
+  "app": "Example App",
+  "repo": "Example-Org/example-app",
+  "docs": "docs/error-triage.md",
+  "resultsPage": "the Errors tab at /admin/errors",
+  "codeFolders": ["web", "api"],
+  "checks": ["make typecheck", "make test *"],
+  "prompt": {
+    "parts": "prompt",
+    "routeExample": "/jobs/:id",
+    "runOneTest": "Run it by file: `make test FILE=<file>`. Never run the whole suite.",
+    "exampleChecks": ["make typecheck: exit 0", "make test FILE=web/jobs/save.test.js: exit 0"],
+    "exampleNotRun": ["api/tests/db: no database here, runs in CI"],
+    "exampleFiles": ["web/jobs/save.js", "web/jobs/save.test.js"]
+  }
+}

@@ -1,0 +1,2 @@
+- Follow the repo's rules in `docs/rules.md`: plain words in everything a person reads.
+- Never change the deploy scripts. Never add a dependency.

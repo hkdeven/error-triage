@@ -1,0 +1,22 @@
+{
+  "name": "error-triage",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Shared automatic error triage for Allied apps: the function logic, the reusable workflow, the prompt template and the scripts.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test:logic": "vitest run --dir src",
+    "test:scripts": "node --test \"scripts/*.test.mjs\"",
+    "test": "npm run test:logic && npm run test:scripts",
+    "check": "npm run typecheck && npm run test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "typescript": "^5.6.3",
+    "vitest": "^5.0.5"
+  }
+}

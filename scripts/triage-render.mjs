@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-// What the triage workflow gives Claude Code, made from the app's triage config (20 November 2026, ADR 0023;
-// docs/ERROR-TRIAGE.md "What is shared and what stays per app"): the prompt, which is the shared template with the
-// app's values and parts filled in, and the list of tools Claude may use, which is the fixed list plus one Bash rule
-// per check the config allows. App-neutral: nothing here names an app; the config, the template and the base branch
-// are arguments.
+// What the triage workflow gives Claude Code, made from the app's triage config (README, "The config"): the
+// prompt, which is the shared template (prompt/PROMPT.template.md) with the app's values and parts filled in, and
+// the list of tools Claude may use, which is the fixed list plus one Bash rule per check the config allows.
+// App-neutral: nothing here names an app; the config, the template and the base branch are arguments.
 //
-//   node tools/scripts/triage-render.mjs prompt <config.json> <template.md> <base branch>
-//   node tools/scripts/triage-render.mjs tools <config.json>
+//   node scripts/triage-render.mjs prompt <config.json> <template.md> <base branch>
+//   node scripts/triage-render.mjs tools <config.json>
 //
 // The config: { app, repo, docs, resultsPage, codeFolders, checks, prompt: { parts, routeExample, runOneTest, exampleChecks,
 // exampleNotRun, exampleFiles } }. `prompt.parts` is a folder beside the config; `{{part:<name>}}` in the template is

@@ -1,18 +1,17 @@
 /**
- * The error-triage Edge Function's pure parts (supabase/functions/error-triage/logic.ts; 29 October 2026,
- * docs/ERROR-TRIAGE.md): the fingerprint, the grouping, the dispatch payload, which groups a run sends, the run
- * itself over an in-memory store, and the workflow's callback. Deno is not installed here; the logic is plain
- * TypeScript.
+ * The pure parts of an app's error-triage function (logic.ts): the fingerprint, the grouping, the dispatch
+ * payload, which groups a run sends, the run itself over an in-memory store, and the workflow's callback. The
+ * logic is plain TypeScript and needs no Deno.
  *
- * logic.ts is app-neutral (20 November 2026, ADR 0023): every function that needs an app's values takes a TriageApp.
- * The tests below run with A360's (supabase/functions/error-triage/app.ts), bound once here, so they read as before;
- * "another app's values" at the end runs the same functions with values that are not A360's.
+ * logic.ts is app-neutral: every function that needs an app's values takes a TriageApp. The tests below run with
+ * the made-up example app's (fixtures/example-app/app.ts), which is not any real app, bound once here; "another
+ * app's values" at the end runs the same functions with a second set, so nothing passes by one app's accident.
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { TRIAGE_APP } from '../../../supabase/functions/error-triage/app';
-import * as logic from '../../../supabase/functions/error-triage/logic';
+import { TRIAGE_APP } from '../fixtures/example-app/app';
+import * as logic from './logic';
 import {
   applyResult,
   checkCallbackSecret,
@@ -32,9 +31,9 @@ import {
   type TriageErrorRow,
   type TriageRow,
   type TriageStore,
-} from '../../../supabase/functions/error-triage/logic';
+} from './logic';
 
-// The app-taking functions with A360's values.
+// The app-taking functions with the example app's values.
 const routePattern = (page: string) => logic.routePattern(page, TRIAGE_APP);
 const fingerprintOf = (r: Parameters<typeof logic.fingerprintOf>[0]) =>
   logic.fingerprintOf(r, TRIAGE_APP);
@@ -53,20 +52,20 @@ const row = (over: Partial<TriageErrorRow> = {}): TriageErrorRow => ({
   created_at: `2026-10-29T14:${String(seq).padStart(2, '0')}:00Z`,
   kind: 'server',
   message: SERVER,
-  page: 'https://a360-uat.netlify.app/projects/403294',
-  record_module: 'Potentials',
+  page: 'https://example-app.test/projects/403294',
+  record_module: 'Jobs',
   record_id: '403294',
   http_status: 500,
   server_ref: 'ab12cd34',
-  build: 'abc1234 (uat)',
+  build: 'abc1234 (test)',
   details: {
     action: 'save',
     field: 'Stage',
-    raw: 'crm-write 500',
+    raw: 'save-job 500',
     browser: 'Chrome 130 on macOS',
     viewport: '1440x900',
     consoleErrors: ['one', 'two', 'three', 'four', 'five', 'six'],
-    person: 'kreyes@alliedbuildings.com',
+    person: 'kreyes@example-app.test',
     department: 'Project Operations',
   },
   ...over,
@@ -74,20 +73,20 @@ const row = (over: Partial<TriageErrorRow> = {}): TriageErrorRow => ({
 
 describe('fingerprint', () => {
   it('reads the route with every id taken out, the query and the hash dropped', () => {
-    expect(routePattern('https://a360-uat.netlify.app/projects/403294?tab=tasks#x')).toBe(
+    expect(routePattern('https://example-app.test/projects/403294?tab=tasks#x')).toBe(
       '/projects/:id',
     );
-    expect(routePattern('https://a360-uat.netlify.app/projects/demo-torres-pot')).toBe(
+    expect(routePattern('https://example-app.test/projects/demo-torres-pot')).toBe(
       '/projects/:id',
     );
     expect(
       routePattern('http://localhost:5177/rfis/11111111-1111-4111-8111-111111111111/edit'),
     ).toBe('/rfis/:id/edit');
-    expect(routePattern('https://a360.alliedbuildings.com/feedback/field-service-module')).toBe(
+    expect(routePattern('https://www.example-app.test/feedback/field-service-module')).toBe(
       '/feedback/field-service-module',
     );
     expect(routePattern('/settings/errors')).toBe('/settings/errors');
-    expect(routePattern('https://a360-uat.netlify.app/')).toBe('/');
+    expect(routePattern('https://example-app.test/')).toBe('/');
     expect(routePattern('')).toBe('/');
   });
 
@@ -101,7 +100,7 @@ describe('fingerprint', () => {
 
   it('keeps only a namespaced server reference prefix; the random eight hex add nothing', () => {
     expect(serverRefPrefix('ab12cd34')).toBe('');
-    expect(serverRefPrefix('crm-write:ab12cd34')).toBe('crm-write');
+    expect(serverRefPrefix('save-job:ab12cd34')).toBe('save-job');
     expect(serverRefPrefix('Books/ab12cd34')).toBe('books');
     expect(serverRefPrefix(null)).toBe('');
     expect(serverRefPrefix('')).toBe('');
@@ -109,11 +108,11 @@ describe('fingerprint', () => {
 
   it('is eight hex characters, the same for two rows that differ only in ids, references and quoted values', () => {
     const a = fingerprintOf(
-      row({ page: 'https://a360-uat.netlify.app/projects/403294', server_ref: 'ab12cd34' }),
+      row({ page: 'https://example-app.test/projects/403294', server_ref: 'ab12cd34' }),
     );
     const b = fingerprintOf(
       row({
-        page: 'https://a360-uat.netlify.app/projects/demo-torres-pot',
+        page: 'https://example-app.test/projects/demo-torres-pot',
         server_ref: 'ef56ab78',
       }),
     );
@@ -127,7 +126,7 @@ describe('fingerprint', () => {
     });
     expect(fingerprintOf(row({ kind: 'load' })).fingerprint).not.toBe(a.fingerprint);
     expect(
-      fingerprintOf(row({ page: 'https://a360-uat.netlify.app/estimates/5318' })).fingerprint,
+      fingerprintOf(row({ page: 'https://example-app.test/estimates/5318' })).fingerprint,
     ).not.toBe(a.fingerprint);
     expect(fingerprintOf(row({ message: 'The notes could not be loaded.' })).fingerprint).not.toBe(
       a.fingerprint,
@@ -151,11 +150,11 @@ describe('grouping and the payload', () => {
       created_at: '2026-10-29T14:02:00Z',
       kind: 'load',
       message: 'The notes could not be loaded.',
-      page: 'https://a360-uat.netlify.app/feedback/x',
+      page: 'https://example-app.test/feedback/x',
     });
     const a2 = row({
       created_at: '2026-10-29T14:03:00Z',
-      page: 'https://a360-uat.netlify.app/projects/demo-torres-pot',
+      page: 'https://example-app.test/projects/demo-torres-pot',
       record_id: 'demo-torres-pot',
     });
     const groups = groupByFingerprint([a2, b, a1]);
@@ -171,9 +170,9 @@ describe('grouping and the payload', () => {
 
   it('a group is local only when every row is', () => {
     const local = row({ page: 'http://localhost:5177/projects/1', build: 'dev (local)' });
-    const uat = row();
+    const live = row();
     expect(groupByFingerprint([local])[0].local).toBe(true);
-    expect(groupByFingerprint([local, uat])[0].local).toBe(false);
+    expect(groupByFingerprint([local, live])[0].local).toBe(false);
   });
 
   it('the dispatch carries the diagnostics of the sample, the last five console errors, and never the person', () => {
@@ -193,14 +192,14 @@ describe('grouping and the payload', () => {
         error_id: r.id,
         seen_at: r.created_at,
         page: r.page,
-        record_module: 'Potentials',
+        record_module: 'Jobs',
         record_id: '403294',
         action: 'save',
         field: 'Stage',
         http_status: 500,
         server_ref: 'ab12cd34',
-        build: 'abc1234 (uat)',
-        raw: 'crm-write 500',
+        build: 'abc1234 (test)',
+        raw: 'save-job 500',
         browser: 'Chrome 130 on macOS',
         viewport: '1440x900',
         console_errors: ['two', 'three', 'four', 'five', 'six'],
@@ -208,7 +207,7 @@ describe('grouping and the payload', () => {
     });
     expect(JSON.stringify(payload)).not.toContain('kreyes@');
     expect(JSON.stringify(payload)).not.toContain('Project Operations');
-    expect(dispatchBody(payload)).toEqual({ event_type: 'error-triage', client_payload: payload });
+    expect(dispatchBody(payload)).toEqual({ event_type: 'example-triage', client_payload: payload });
   });
 
   it('a row with no details still makes a payload', () => {
@@ -267,7 +266,7 @@ describe('the plan', () => {
     const before = existingRow({
       fingerprint: group.fingerprint,
       status: 'pr_open',
-      pr_url: 'https://github.com/Allied-Steel-Buildings/A360/pull/1',
+      pr_url: 'https://github.com/Example-Org/example-app/pull/1',
     });
     const [item] = planRun([group], new Map([[group.fingerprint, before]]), NOW);
     expect(item.send).toBe(false);
@@ -285,7 +284,7 @@ describe('the plan', () => {
       fingerprint: group.fingerprint,
       status: 'fixed',
       pr_url: before.pr_url,
-      issue_url: 'https://github.com/Allied-Steel-Buildings/A360/issues/2',
+      issue_url: 'https://github.com/Example-Org/example-app/issues/2',
     });
     const [again] = planRun([group], new Map([[group.fingerprint, fixed]]), NOW);
     expect(again.send).toBe(true);
@@ -353,7 +352,7 @@ const depsOf = (store: TriageStore, over: Partial<TriageDeps> = {}): TriageDeps 
 describe('the run', () => {
   it('groups, sends each new fingerprint once with its payload, stamps every row and keeps one triage row per group', async () => {
     const a1 = row();
-    const a2 = row({ page: 'https://a360-uat.netlify.app/projects/demo-torres-pot' });
+    const a2 = row({ page: 'https://example-app.test/projects/demo-torres-pot' });
     const b = row({ kind: 'load', message: 'The notes could not be loaded.' });
     const { store, triage, stamped } = memoryStore([a1, a2, b]);
     const deps = depsOf(store);
@@ -371,7 +370,7 @@ describe('the run', () => {
     const first = (deps.dispatch as ReturnType<typeof vi.fn>).mock.calls[0][0] as ReturnType<
       typeof dispatchBody
     >;
-    expect(first.event_type).toBe('error-triage');
+    expect(first.event_type).toBe('example-triage');
     expect(first.client_payload).toMatchObject({
       count: 2,
       route: '/projects/:id',
@@ -444,15 +443,15 @@ describe('the run', () => {
 });
 
 describe('the callback', () => {
-  const PR = 'https://github.com/Allied-Steel-Buildings/A360/pull/412';
-  const ISSUE = 'https://github.com/Allied-Steel-Buildings/A360/issues/413';
+  const PR = 'https://github.com/Example-Org/example-app/pull/412';
+  const ISSUE = 'https://github.com/Example-Org/example-app/issues/413';
 
   it('takes a pull request, an issue or a run of this repository and nothing else', () => {
     expect(isRepoUrl(PR)).toBe(true);
     expect(isRepoUrl(ISSUE)).toBe(true);
-    expect(isRepoUrl('https://github.com/Allied-Steel-Buildings/A360/actions/runs/99')).toBe(true);
-    expect(isRepoUrl('https://github.com/someone-else/A360/pull/1')).toBe(false);
-    expect(isRepoUrl('https://evil.example/github.com/Allied-Steel-Buildings/A360/pull/1')).toBe(
+    expect(isRepoUrl('https://github.com/Example-Org/example-app/actions/runs/99')).toBe(true);
+    expect(isRepoUrl('https://github.com/someone-else/example-app/pull/1')).toBe(false);
+    expect(isRepoUrl('https://evil.example/github.com/Example-Org/example-app/pull/1')).toBe(
       false,
     );
     expect(isRepoUrl(PR + '?x=1')).toBe(false);
@@ -495,7 +494,7 @@ describe('the callback', () => {
         status: 'pr_open',
         pr_url: 'https://github.com/x/y/pull/1',
       }),
-    ).toThrow(/pr_url must be a pull request of Allied-Steel-Buildings\/A360/);
+    ).toThrow(/pr_url must be a pull request of Example-Org\/example-app/);
     expect(() =>
       readResult({ fingerprint: 'deadbeef', status: 'fixed', note: 'x'.repeat(501) }),
     ).toThrow(/note/);
@@ -598,7 +597,7 @@ describe('the request', () => {
         body: {
           fingerprint: 'deadbeef',
           status: 'pr_open',
-          pr_url: 'https://github.com/Allied-Steel-Buildings/A360/pull/5',
+          pr_url: 'https://github.com/Example-Org/example-app/pull/5',
         },
         isService: false,
         secretHeader: 'shared-secret',
@@ -633,17 +632,18 @@ describe("another app's values", () => {
     localBuildSuffix: '[dev]',
   };
 
-  it('A360 passes its own: the repository the workflow side reads, its event, its seed prefix and its local build mark', () => {
+  it('the example app passes its own: the repository its config names for the workflow side, its event, its seed prefix and its local build mark', () => {
+    // An app keeps this comparison: its function cannot read the config, so the repository is in two places.
     const config = JSON.parse(
       readFileSync(
-        fileURLToPath(new URL('../../../tools/triage/config.json', import.meta.url)),
+        fileURLToPath(new URL('../fixtures/example-app/config.json', import.meta.url)),
         'utf8',
       ),
     ) as { repo: string };
     expect(TRIAGE_APP.repo).toBe(config.repo);
     expect(TRIAGE_APP).toEqual({
-      repo: 'Allied-Steel-Buildings/A360',
-      event: 'error-triage',
+      repo: 'Example-Org/example-app',
+      event: 'example-triage',
       idPrefixes: ['demo-'],
       localBuildSuffix: '(local)',
     });
@@ -683,7 +683,7 @@ describe("another app's values", () => {
     expect(logic.dispatchBody(dispatchPayload(group), OTHER).event_type).toBe('other-triage');
     expect(logic.isRepoUrl('https://github.com/Some-Org/other.tool/pull/7', OTHER)).toBe(true);
     expect(logic.isRepoUrl('https://github.com/Some-Org/otherxtool/pull/7', OTHER)).toBe(false);
-    expect(logic.isRepoUrl('https://github.com/Allied-Steel-Buildings/A360/pull/7', OTHER)).toBe(
+    expect(logic.isRepoUrl('https://github.com/Example-Org/example-app/pull/7', OTHER)).toBe(
       false,
     );
     expect(() =>
@@ -691,7 +691,7 @@ describe("another app's values", () => {
         {
           fingerprint: 'deadbeef',
           status: 'pr_open',
-          pr_url: 'https://github.com/Allied-Steel-Buildings/A360/pull/7',
+          pr_url: 'https://github.com/Example-Org/example-app/pull/7',
         },
         OTHER,
       ),

@@ -261,7 +261,9 @@ the app's calling workflow file, and GitHub refuses that push without it). No se
 files.
 
 A release never takes an app back: an app already calling a later major (`@v2` or `@v2.0.0`), or whose `logic.ts`
-says it was generated from a later release, gets nothing from an older one. Running the release again for the same tag rebuilds its branch in the app from the base
+says it was generated from a later release, gets nothing from an older one. (An app that pins the workflow to a
+bare commit and still holds a hand-written `logic.ts` gives the release nothing to read its version from; keep
+callers on `@vN`.) Running the release again for the same tag rebuilds its branch in the app from the base
 branch, so do not add commits to an `error-triage/<tag>` branch by hand.
 
 To see what a release would do without touching anything:

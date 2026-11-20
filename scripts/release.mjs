@@ -124,9 +124,10 @@ export function bumpCaller(text, source, majorRef) {
       notes: [`It does not call ${source}'s workflow yet, so no ref was moved.`],
     };
   // An app already on a later major is never taken back: a patch to an old major is not for it. This reads a
-  // moving major (v2) and a full version (v2.0.0) alike, and comes before anything else is decided.
+  // moving major (v2) and anything that starts like one (v2.0.0, v2.0, v2.0.0-rc.1) alike, and comes before
+  // anything else is decided. A caller pinned to a bare commit says nothing of its major; the copy's notice does.
   const major = Number(majorRef.slice(1));
-  const later = found.filter((r) => Number(/^v(\d+)(?:\.\d+\.\d+)?$/.exec(r)?.[1] ?? -1) > major);
+  const later = found.filter((r) => Number(/^v(\d+)(?!\d)/i.exec(r)?.[1] ?? -1) > major);
   if (later.length)
     return {
       text,
@@ -152,7 +153,7 @@ export function bumpCaller(text, source, majorRef) {
   if (from.length) notes.push(`The calling workflow moves from @${from.join(', @')} to @${majorRef}.`);
   else if (changed) notes.push(`The calling workflow's shared-ref now says ${majorRef}, like its uses line.`);
   // A shared-ref written any other way (on the next line, from a variable) cannot be moved here.
-  const refs = [...out.matchAll(/^[ \t]*shared-ref:[ \t]*(.*)$/gm)].map((m) => m[1].replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2'));
+  const refs = [...out.matchAll(/^[ \t]*shared-ref:\s*(.*)$/gm)].map((m) => m[1].replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2'));
   if (refs.some((r) => r !== majorRef))
     notes.push(`shared-ref is not written as a plain ${majorRef}; a person must make it name the same ref as the uses line.`);
   return { text: out, changed, notes };

@@ -164,7 +164,13 @@ test('an app already on a later major is never taken back by a patch to an older
 test('no way back: a caller pinned to a later full version, a copy generated from a later release, or an old tag run again', () => {
   const args = { target: TARGET, source: SOURCE, logicPath: 'src/logic.ts', logicSource: LOGIC };
   // Pinned to a full version of a later major.
-  assert.equal(bumpCaller(callerAt('v2.0.0'), SOURCE, 'v1').ahead, true);
+  for (const ref of ['v2.0.0', 'v2.0', 'v2.0.0-rc.1', 'V2', 'v10'])
+    assert.equal(bumpCaller(callerAt(ref), SOURCE, 'v1').ahead, true, ref);
+  assert.equal(bumpCaller(callerAt('v1.4.0'), SOURCE, 'v1').ahead, undefined);
+  // A shared-ref whose value is on the next line is moved, and no note says otherwise.
+  const nextLine = bumpCaller(`    uses: ${SOURCE}/.github/workflows/triage.yml@v1\n      shared-ref:\n        v1\n`, SOURCE, 'v2');
+  assert.match(nextLine.text, /shared-ref:\n        v2\n/);
+  assert.deepEqual(nextLine.notes, ['The calling workflow moves from @v1 to @v2.']);
   assert.deepEqual(
     planTarget({ ...args, tag: 'v1.9.1', files: { logic: 'export const newer = 2;\n', caller: callerAt('v2.0.0') } }).writes,
     [],
@@ -196,7 +202,7 @@ test('bumpCaller: a quoted shared-ref with a space after it is moved without a f
 });
 
 test('bumpCaller: a shared-ref it cannot move (a variable, a value on the next line) is said, never left silently behind', () => {
-  for (const value of ['${{ vars.TRIAGE_REF }}', '>-\n        v1']) {
+  for (const value of ['${{ vars.TRIAGE_REF }}', '>-\n        v1', 'main']) {
     const text = `    uses: ${SOURCE}/.github/workflows/triage.yml@v1\n    with:\n      shared-ref: ${value}\n`;
     const out = bumpCaller(text, SOURCE, 'v2');
     assert.match(out.text, /triage\.yml@v2\n/);

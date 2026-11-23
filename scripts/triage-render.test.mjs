@@ -98,8 +98,8 @@ test('the reusable workflow runs the scripts and the template from the shared ch
   assert.ok(SHARED.includes(`        default: ${SHARED_REPO}\n`), 'shared-repo defaults to this repository');
   // Every node call is a script under the shared folder; the template too.
   const nodeCalls = SHARED.split('\n').filter((l) => /^\s*node /.test(l));
-  assert.equal(nodeCalls.length, 3);
-  for (const l of nodeCalls) assert.match(l, /^\s*node "\$TRIAGE_SHARED\/scripts\/triage-(render|outcome)\.mjs" /);
+  assert.equal(nodeCalls.length, 4);
+  for (const l of nodeCalls) assert.match(l, /^\s*node "\$TRIAGE_SHARED\/scripts\/triage-(render|access|outcome)\.mjs" /);
   assert.ok(SHARED.includes('"$TRIAGE_SHARED/prompt/PROMPT.template.md"'));
   assert.ok(
     SHARED.includes(

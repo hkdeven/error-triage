@@ -11,7 +11,8 @@ name: Triage
 # checkout), installs, renders the
 # prompt and the allowed tools from the app's triage config (scripts/triage-render.mjs), runs Claude Code
 # headless (on AWS Bedrock when the AWS secrets are set, else with ANTHROPIC_API_KEY; with neither it tells the
-# function the group is still new and opens nothing), and opens a pull request into the base branch on triage/<fingerprint> with the smallest fix, its test
+# function the group is still new and opens nothing, and the same when the provider refuses the sign-in or the
+# model), and opens a pull request into the base branch on triage/<fingerprint> with the smallest fix, its test
 # and a plain explanation (label auto-triage, never merged here), or an issue with what Claude found when it could
 # not reproduce or fix it (scripts/triage-outcome.mjs decides and writes the body). Then it tells the app's
 # function the outcome (POST to the result address with the callback secret in x-triage-secret).
@@ -200,7 +201,7 @@ jobs:
           rm -rf "$TRIAGE_SHARED"
           mv .triage-shared "$TRIAGE_SHARED"
           echo "TRIAGE_SHARED=$TRIAGE_SHARED" >> "$GITHUB_ENV"
-          for f in scripts/triage-render.mjs scripts/triage-outcome.mjs prompt/PROMPT.template.md; do
+          for f in scripts/triage-render.mjs scripts/triage-access.mjs scripts/triage-outcome.mjs prompt/PROMPT.template.md; do
             [ -f "$TRIAGE_SHARED/$f" ] || { echo "::error::The shared repository has no $f at this ref."; exit 1; }
           done
 
@@ -287,17 +288,30 @@ jobs:
             --allowedTools "$(cat "$RUNNER_TEMP/triage-tools.txt")" \
             --max-turns 120 \
             --max-budget-usd 20 \
-            --output-format json > .triage/claude.json
+            --output-format json > .triage/claude.json 2> .triage/claude-stderr.txt
           echo "claude exit $?" | tee .triage/claude-exit.txt
+          cat .triage/claude-stderr.txt >&2
           set -e
           git diff --stat -- . ':!.triage' | tee .triage/diff-stat.txt
           git diff -- . ':!.triage' > .triage/diff.patch
+
+      # A run with no outcome.json whose answer shows the provider refused the sign-in or the model
+      # (scripts/triage-access.mjs) opens nothing, and the function is told the group is still new, as with no
+      # sign-in. Any other run, one where Claude found nothing included, goes on to the outcome as before.
+      - name: Check the provider took the sign-in
+        if: steps.cap.outputs.capped == 'false' && steps.key.outputs.ready == 'true'
+        id: access
+        env:
+          PROVIDER: ${{ steps.key.outputs.provider }}
+        run: |
+          set -euo pipefail
+          node "$TRIAGE_SHARED/scripts/triage-access.mjs" .triage "$PROVIDER" "$TRIAGE_DOCS" | tee -a "$GITHUB_OUTPUT"
 
       # Reads the payload, Claude's outcome and the diff; writes .triage/pr-body.md or .triage/issue-body.md and
       # says which (outcome=pr | issue) with the title. The app's words in the body (docs, resultsPage) come from
       # its triage config as the base branch has it, not as Claude may have left it in the working tree.
       - name: Read the outcome
-        if: steps.cap.outputs.capped == 'false' && steps.key.outputs.ready == 'true'
+        if: steps.cap.outputs.capped == 'false' && steps.key.outputs.ready == 'true' && steps.access.outputs.refused == 'false'
         id: outcome
         run: |
           git show "HEAD:$TRIAGE_CONFIG" > "$RUNNER_TEMP/triage-config.json"
@@ -358,10 +372,13 @@ jobs:
           OUTCOME: ${{ steps.outcome.outputs.outcome }}
           SUMMARY: ${{ steps.outcome.outputs.summary }}
           AI_READY: ${{ steps.key.outputs.ready }}
+          REFUSED_NOTE: ${{ steps.access.outputs.note }}
         run: |
           [ -n "$TRIAGE_CALLBACK_SECRET" ] || { echo "::warning::TRIAGE_CALLBACK_SECRET is not set; the function was not told the outcome ($TRIAGE_DOCS)."; exit 0; }
           if [ "$AI_READY" = "false" ]; then
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "No AI sign-in is set for the triage ($TRIAGE_DOCS); sent again once it is." '{fingerprint:$fp,status:"new",note:$note}')"
+          elif [ -n "$REFUSED_NOTE" ]; then
+            body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "$REFUSED_NOTE" '{fingerprint:$fp,status:"new",note:$note}')"
           elif [ -n "$PR_URL" ]; then
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$PR_URL" --arg note "$SUMMARY" '{fingerprint:$fp,status:"pr_open",pr_url:$url,note:$note}')"
           elif [ -n "$ISSUE_URL" ]; then

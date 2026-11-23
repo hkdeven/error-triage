@@ -25,6 +25,7 @@ Here, the same for every app:
 | `.github/workflows/triage.yml` | The reusable workflow (`on: workflow_call`) that does the work for one error group |
 | `prompt/PROMPT.template.md` | What Claude is told, as a template with named placeholders |
 | `scripts/triage-render.mjs` | Fills the template from the app's config and prompt parts, and builds the list of tools Claude may use |
+| `scripts/triage-access.mjs` | Tells a run the provider refused (sign-in or model) from an ordinary one |
 | `scripts/triage-outcome.mjs` | Decides between a pull request and an issue and writes its body |
 | `scripts/release.mjs`, `targets.json`, `.github/workflows/release.yml` | The release: a pull request into each listed app |
 | `fixtures/example-app/` | A made-up app (config, prompt parts, `TriageApp`, calling workflow) that the tests run on, and a pattern to copy |
@@ -149,6 +150,13 @@ Which sign-in Claude Code runs with, in this order:
    once it is." The function sends a `new` group again a day after its last send, so once a sign-in is set the
    group comes back by itself.
 
+When a sign-in is set but the provider refuses it or the model (a bad key, no model access, a policy that falls
+short, a model id it does not know), Claude Code stops without an outcome. Then too nothing is opened and the
+function is told the group is still `new`, with the note "AWS Bedrock (or The Claude API) refused the triage's
+sign-in or model access (the docs path); sent again once it is fixed." The run's error carries the provider's own
+message. `scripts/triage-access.mjs` tells such a run from one where Claude ran and found nothing, which opens an
+issue as before.
+
 What Bedrock needs once, in the AWS account:
 
 1. Bedrock model access for Anthropic's models: in the AWS console, Amazon Bedrock, Model access, request access
@@ -158,6 +166,47 @@ What Bedrock needs once, in the AWS account:
    - the Opus 5.5 foundation model in every US region, because the `us.` profile sends each request to any of
      them: `arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5*`
    - the inference profile: `arn:aws:bedrock:*:<account id>:inference-profile/us.anthropic.claude-opus-5-5*`
+
+   and `bedrock:GetInferenceProfile` and `bedrock:ListInferenceProfiles`, which Claude Code uses to read the
+   profile. For example:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": [
+           "bedrock:InvokeModel",
+           "bedrock:InvokeModelWithResponseStream",
+           "bedrock:GetInferenceProfile"
+         ],
+         "Resource": [
+           "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5*",
+           "arn:aws:bedrock:*:<account id>:inference-profile/us.anthropic.claude-opus-5-5*"
+         ]
+       },
+       {
+         "Effect": "Allow",
+         "Action": "bedrock:ListInferenceProfiles",
+         "Resource": "*"
+       }
+     ]
+   }
+   ```
+
+   The first call to an Anthropic model newly enabled in the account may also need the AWS Marketplace
+   subscription actions (see https://code.claude.com/docs/en/amazon-bedrock). Either have an admin enable the
+   model in the console first (step 1), or add this statement for the first call:
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
+     "Resource": "*",
+     "Condition": { "StringEquals": { "aws:CalledViaLast": "bedrock.amazonaws.com" } }
+   }
+   ```
 3. An access key for that user. Put its id and secret, and the region, in the app's repository secrets
    `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION`, and pass them in the calling workflow as above.
 

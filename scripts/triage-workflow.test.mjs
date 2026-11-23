@@ -187,6 +187,35 @@ test('with no AI sign-in the function is told the group is still new, so it is s
   });
 });
 
+test('a refused sign-in or model: Claude Code leaves its stderr, the check reads it, and nothing is opened', () => {
+  assert.ok(step('Run Claude Code').run.includes('--output-format json > .triage/claude.json 2> .triage/claude-stderr.txt'));
+  const check = step('Check the provider took the sign-in');
+  assert.ok(check.if.includes("steps.key.outputs.ready == 'true'"));
+  assert.equal(check.env.PROVIDER, '${{ steps.key.outputs.provider }}');
+  // Read the outcome, and so the pull request and the issue, run only when the check says not refused.
+  assert.ok(step('Read the outcome').if.includes("steps.access.outputs.refused == 'false'"));
+
+  // The check as the workflow runs it, on the folder a refused Bedrock run leaves.
+  const dir = tmp();
+  const folder = join(dir, '.triage');
+  const out = join(dir, 'output');
+  writeFileSync(out, '');
+  spawnSync('mkdir', [folder]);
+  writeFileSync(join(folder, 'claude.json'), JSON.stringify({ type: 'result', is_error: true, result: "API Error: 403 You don't have access to the model with the specified model ID." }));
+  writeFileSync(join(folder, 'claude-exit.txt'), 'claude exit 1\n');
+  const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', check.run], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, TRIAGE_SHARED: root, TRIAGE_DOCS: 'docs/error-triage.md', PROVIDER: 'bedrock', GITHUB_OUTPUT: out },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const note = "AWS Bedrock refused the triage's sign-in or model access (docs/error-triage.md); sent again once it is fixed.";
+  assert.deepEqual(outputs(out), { refused: 'true', note });
+
+  // The function is told the group is still new with that note, as with no sign-in.
+  assert.deepEqual(tell({ AI_READY: 'true', REFUSED_NOTE: note }), { fingerprint: 'a1b2c3d4', status: 'new', note });
+});
+
 test('the other callbacks are as before', () => {
   assert.equal(tell({ AI_READY: 'true', ISSUE_URL: 'https://github.com/Some-Org/some-app/issues/7', SUMMARY: 's' }).status, 'issue_open');
   assert.equal(tell({ AI_READY: 'true', PR_URL: 'https://github.com/Some-Org/some-app/pull/8', SUMMARY: 's' }).status, 'pr_open');

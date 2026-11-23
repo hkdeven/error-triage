@@ -25,6 +25,7 @@ Here, the same for every app:
 | `.github/workflows/triage.yml` | The reusable workflow (`on: workflow_call`) that does the work for one error group |
 | `prompt/PROMPT.template.md` | What Claude is told, as a template with named placeholders |
 | `scripts/triage-render.mjs` | Fills the template from the app's config and prompt parts, and builds the list of tools Claude may use |
+| `scripts/triage-access.mjs` | Tells a run the provider refused (sign-in or model) from an ordinary one |
 | `scripts/triage-outcome.mjs` | Decides between a pull request and an issue and writes its body |
 | `scripts/release.mjs`, `targets.json`, `.github/workflows/release.yml` | The release: a pull request into each listed app |
 | `fixtures/example-app/` | A made-up app (config, prompt parts, `TriageApp`, calling workflow) that the tests run on, and a pattern to copy |
@@ -82,6 +83,10 @@ jobs:
       node-version: '24'
       install-command: npm ci
     secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       TRIAGE_CALLBACK_SECRET: ${{ secrets.TRIAGE_CALLBACK_SECRET }}
       TRIAGE_GITHUB_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN }}
@@ -107,12 +112,17 @@ The inputs:
 | `cache` | no, `npm` | The package manager whose downloads are cached: `npm`, `yarn` or `pnpm`. Pass `''` for an app with none of those |
 | `daily-cap` | no, `5` | At most this many runs a day |
 | `shared-repo` | no | This repository. Only a fork or a rename changes it |
+| `model` | no, empty | The model Claude Code runs. Empty means `us.anthropic.claude-opus-5-5` on Bedrock and `claude-opus-5-5` with `ANTHROPIC_API_KEY`. With the AWS secrets set it must be a Bedrock id |
 
 The secrets, all optional so that a missing one is reported by the step that needs it:
 
 | Secret | What it is |
 |---|---|
-| `ANTHROPIC_API_KEY` | The key Claude Code runs with |
+| `AWS_ACCESS_KEY_ID` | The access key of the AWS user Claude Code runs on Bedrock with (see "Claude Code on AWS Bedrock") |
+| `AWS_SECRET_ACCESS_KEY` | The secret of that access key |
+| `AWS_REGION` | The AWS region Bedrock is called in, for example `us-east-1`. A US region, because the default model is the US inference profile |
+| `AWS_SESSION_TOKEN` | Only for temporary AWS keys: the session token that goes with them |
+| `ANTHROPIC_API_KEY` | The Claude API key Claude Code runs with when the three AWS secrets are not set |
 | `TRIAGE_CALLBACK_SECRET` | The shared secret the app's function checks on the outcome; the same value in the app's function settings |
 | `TRIAGE_GITHUB_TOKEN` | A fine-grained token for the app's repository (Contents, Pull requests, Issues: read and write), so the pull request it opens runs CI. Without it the workflow's own token is used and the pull request opens but starts no checks |
 | `TRIAGE_RESULT_REF` | The secret part of the result address |
@@ -123,6 +133,85 @@ Two settings are needed once, because this repository is private:
 1. In this repository: Settings, Actions, General, Access, "Accessible from repositories in the
    'Allied-Steel-Buildings' organization". Without it the app cannot call the workflow at all.
 2. In the app: the `TRIAGE_SHARED_TOKEN` secret above.
+
+#### Claude Code on AWS Bedrock
+
+Which sign-in Claude Code runs with, in this order:
+
+1. AWS Bedrock, when `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION` are all set
+   (`AWS_SESSION_TOKEN` too for temporary keys). Claude Code runs with `CLAUDE_CODE_USE_BEDROCK=1` and the model
+   `us.anthropic.claude-opus-5-5`, the US cross-region inference profile of Claude Opus 5.5. Its background model
+   is set to the same one, so the AWS user needs access to that one model only. `ANTHROPIC_API_KEY` is not given
+   to Claude Code, even when it is set.
+2. The Claude API, when the AWS secrets are not all set and `ANTHROPIC_API_KEY` is: the model `claude-opus-5-5`,
+   as before v1.1.0.
+3. Neither: nothing is run and nothing is opened. The run's error names the secrets to set, and the function is
+   told the group is still `new` with the note "No AI sign-in is set for the triage (the docs path); sent again
+   once it is." The function sends a `new` group again a day after its last send, so once a sign-in is set the
+   group comes back by itself.
+
+When a sign-in is set but the provider refuses it or the model (a bad key, no model access, a policy that falls
+short, a model id it does not know), Claude Code stops without an outcome. Then too nothing is opened and the
+function is told the group is still `new`, with the note "AWS Bedrock (or The Claude API) refused the triage's
+sign-in or model access (the docs path); sent again once it is fixed." The run's error carries the provider's own
+message. `scripts/triage-access.mjs` tells such a run from one where Claude ran and found nothing, which opens an
+issue as before.
+
+What Bedrock needs once, in the AWS account:
+
+1. Bedrock model access for Anthropic's models: in the AWS console, Amazon Bedrock, Model access, request access
+   to Claude Opus 5.5 (Anthropic) in the region you set as `AWS_REGION`.
+2. An IAM user for the triage, with a policy that allows `bedrock:InvokeModel` and
+   `bedrock:InvokeModelWithResponseStream` on:
+   - the Opus 5.5 foundation model in every US region, because the `us.` profile sends each request to any of
+     them: `arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5*`
+   - the inference profile: `arn:aws:bedrock:*:<account id>:inference-profile/us.anthropic.claude-opus-5-5*`
+
+   and `bedrock:GetInferenceProfile` and `bedrock:ListInferenceProfiles`, which Claude Code uses to read the
+   profile. For example:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Allow",
+         "Action": [
+           "bedrock:InvokeModel",
+           "bedrock:InvokeModelWithResponseStream",
+           "bedrock:GetInferenceProfile"
+         ],
+         "Resource": [
+           "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5*",
+           "arn:aws:bedrock:*:<account id>:inference-profile/us.anthropic.claude-opus-5-5*"
+         ]
+       },
+       {
+         "Effect": "Allow",
+         "Action": "bedrock:ListInferenceProfiles",
+         "Resource": "*"
+       }
+     ]
+   }
+   ```
+
+   The first call to an Anthropic model newly enabled in the account may also need the AWS Marketplace
+   subscription actions (see https://code.claude.com/docs/en/amazon-bedrock). Either have an admin enable the
+   model in the console first (step 1), or add this statement for the first call:
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
+     "Resource": "*",
+     "Condition": { "StringEquals": { "aws:CalledViaLast": "bedrock.amazonaws.com" } }
+   }
+   ```
+3. An access key for that user. Put its id and secret, and the region, in the app's repository secrets
+   `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION`, and pass them in the calling workflow as above.
+
+`--max-turns 120` stops a long run. `--max-budget-usd 20` stays too, but on any provider it is Claude Code's own
+estimate at list price, not what AWS bills; set an AWS budget on the account for a real limit.
 
 ### 2. The config
 
@@ -227,6 +316,14 @@ in the app that compares them (`src/logic.test.ts` here does it for the example 
   `TRIAGE_CALLBACK_SECRET`.
 - The repository secrets the calling workflow passes on (the table above).
 - A page that shows each group's status and link, and a triage document at the `docs` path.
+
+## Releases
+
+- v1.1.0: Claude Code runs on AWS Bedrock when the app passes the AWS secrets, and on the Claude API with
+  `ANTHROPIC_API_KEY` otherwise; a new optional `model` input. A run with no AI sign-in now opens nothing and
+  leaves the group `new`, so it is sent again once a sign-in is set (before, it opened an issue and the group
+  was never sent again). No app needs to change anything.
+- v1.0.0: the first release.
 
 ## How to release
 

@@ -10,7 +10,9 @@ name: Triage
 # it as shared-ref; the render and outcome scripts and the prompt template run from there, never from the app's
 # checkout), installs, renders the
 # prompt and the allowed tools from the app's triage config (scripts/triage-render.mjs), runs Claude Code
-# headless, and opens a pull request into the base branch on triage/<fingerprint> with the smallest fix, its test
+# headless (on AWS Bedrock when the AWS secrets are set, else with ANTHROPIC_API_KEY; with neither it tells the
+# function the group is still new and opens nothing, and the same when the provider refuses the sign-in or the
+# model), and opens a pull request into the base branch on triage/<fingerprint> with the smallest fix, its test
 # and a plain explanation (label auto-triage, never merged here), or an issue with what Claude found when it could
 # not reproduce or fix it (scripts/triage-outcome.mjs decides and writes the body). Then it tells the app's
 # function the outcome (POST to the result address with the callback secret in x-triage-secret).
@@ -81,9 +83,26 @@ on:
         description: The ref of the shared repository to take the scripts and the template from. Always the same ref as after the @ in the caller's uses line (v1 with @v1), because GitHub does not tell a reusable workflow which ref it was called at.
         type: string
         required: true
+      model:
+        description: The model Claude Code runs. Empty for the default, us.anthropic.claude-opus-5-5 on Bedrock or claude-opus-5-5 with ANTHROPIC_API_KEY. A Bedrock id when the AWS secrets are set.
+        type: string
+        required: false
+        default: ''
     secrets:
+      AWS_ACCESS_KEY_ID:
+        description: The access key of the AWS user Claude Code runs on Bedrock with. With AWS_SECRET_ACCESS_KEY and AWS_REGION it chooses Bedrock over ANTHROPIC_API_KEY.
+        required: false
+      AWS_SECRET_ACCESS_KEY:
+        description: The secret of that access key.
+        required: false
+      AWS_REGION:
+        description: The AWS region Bedrock is called in, for example us-east-1.
+        required: false
+      AWS_SESSION_TOKEN:
+        description: Only for temporary AWS keys, the session token that goes with them.
+        required: false
       ANTHROPIC_API_KEY:
-        description: The API key Claude Code runs with. Without it the run opens an issue saying so.
+        description: The API key Claude Code runs with when the AWS secrets are not set. Without either, the function is told the group is still new and nothing is opened.
         required: false
       TRIAGE_CALLBACK_SECRET:
         description: The shared secret the app's function checks on the result. Without it the function is not told.
@@ -182,7 +201,7 @@ jobs:
           rm -rf "$TRIAGE_SHARED"
           mv .triage-shared "$TRIAGE_SHARED"
           echo "TRIAGE_SHARED=$TRIAGE_SHARED" >> "$GITHUB_ENV"
-          for f in scripts/triage-render.mjs scripts/triage-outcome.mjs prompt/PROMPT.template.md; do
+          for f in scripts/triage-render.mjs scripts/triage-access.mjs scripts/triage-outcome.mjs prompt/PROMPT.template.md; do
             [ -f "$TRIAGE_SHARED/$f" ] || { echo "::error::The shared repository has no $f at this ref."; exit 1; }
           done
 
@@ -205,18 +224,29 @@ jobs:
           printf '%s' "$PAYLOAD" > .triage/payload.json
           jq . .triage/payload.json
 
-      - name: Check the key exists
+      # Bedrock when the three AWS secrets are set; else the Claude API when ANTHROPIC_API_KEY is; else none, and
+      # the run stops here: nothing is rendered, run or opened, and the function is told the group is still new.
+      - name: Choose the AI provider
         if: steps.cap.outputs.capped == 'false'
         id: key
         env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ secrets.AWS_REGION }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.model }}
         run: |
-          if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::error::ANTHROPIC_API_KEY is not set as a repository secret ($TRIAGE_DOCS)."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
+          if [ -n "$AWS_ACCESS_KEY_ID" ] && [ -n "$AWS_SECRET_ACCESS_KEY" ] && [ -n "$AWS_REGION" ]; then
+            provider=bedrock; model="${MODEL:-us.anthropic.claude-opus-5-5}"
+          elif [ -n "$ANTHROPIC_API_KEY" ]; then
+            provider=api; model="${MODEL:-claude-opus-5-5}"
           else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "::error::No AI sign-in is set: set the AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION repository secrets for Bedrock, or ANTHROPIC_API_KEY ($TRIAGE_DOCS)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "Claude Code runs on $provider with $model."
+          { echo "ready=true"; echo "provider=$provider"; echo "model=$model"; } >> "$GITHUB_OUTPUT"
 
       # The prompt is the shared template with the app's config filled in; the allowed tools are the fixed list
       # plus one Bash rule per check the config allows. Both are written outside the checkout and outside .triage,
@@ -232,30 +262,56 @@ jobs:
       # Claude reads .triage/payload.json, finds the code path, writes a failing test where it can, patches the
       # smallest fix, runs the app's checks, and writes .triage/outcome.json and .triage/explanation.md (the prompt).
       # Only the listed tools may run without a prompt; anything else is refused (dontAsk).
+      # Each provider's values are given only to its own run, and an empty one is unset, so a Bedrock run has no
+      # ANTHROPIC_API_KEY and a Claude API run has no AWS keys. On Bedrock the background model is the main one,
+      # so the AWS user needs access to that one model only.
       - name: Run Claude Code
         if: steps.cap.outputs.capped == 'false' && steps.key.outputs.ready == 'true'
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_USE_BEDROCK: ${{ steps.key.outputs.provider == 'bedrock' && '1' || '' }}
+          AWS_ACCESS_KEY_ID: ${{ steps.key.outputs.provider == 'bedrock' && secrets.AWS_ACCESS_KEY_ID || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.key.outputs.provider == 'bedrock' && secrets.AWS_SECRET_ACCESS_KEY || '' }}
+          AWS_SESSION_TOKEN: ${{ steps.key.outputs.provider == 'bedrock' && secrets.AWS_SESSION_TOKEN || '' }}
+          AWS_REGION: ${{ steps.key.outputs.provider == 'bedrock' && secrets.AWS_REGION || '' }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ steps.key.outputs.provider == 'bedrock' && steps.key.outputs.model || '' }}
+          ANTHROPIC_API_KEY: ${{ steps.key.outputs.provider == 'api' && secrets.ANTHROPIC_API_KEY || '' }}
+          MODEL: ${{ steps.key.outputs.model }}
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
         run: |
+          for v in CLAUDE_CODE_USE_BEDROCK AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_API_KEY; do
+            [ -n "${!v}" ] || unset "$v"
+          done
           set +e
           npx --yes @anthropic-ai/claude-code@latest -p "$(cat "$RUNNER_TEMP/triage-prompt.md")" \
-            --model claude-opus-5-5 \
+            --model "$MODEL" \
             --permission-mode dontAsk \
             --allowedTools "$(cat "$RUNNER_TEMP/triage-tools.txt")" \
             --max-turns 120 \
             --max-budget-usd 20 \
-            --output-format json > .triage/claude.json
+            --output-format json > .triage/claude.json 2> .triage/claude-stderr.txt
           echo "claude exit $?" | tee .triage/claude-exit.txt
+          cat .triage/claude-stderr.txt >&2
           set -e
           git diff --stat -- . ':!.triage' | tee .triage/diff-stat.txt
           git diff -- . ':!.triage' > .triage/diff.patch
+
+      # A run with no outcome.json whose answer shows the provider refused the sign-in or the model
+      # (scripts/triage-access.mjs) opens nothing, and the function is told the group is still new, as with no
+      # sign-in. Any other run, one where Claude found nothing included, goes on to the outcome as before.
+      - name: Check the provider took the sign-in
+        if: steps.cap.outputs.capped == 'false' && steps.key.outputs.ready == 'true'
+        id: access
+        env:
+          PROVIDER: ${{ steps.key.outputs.provider }}
+        run: |
+          set -euo pipefail
+          node "$TRIAGE_SHARED/scripts/triage-access.mjs" .triage "$PROVIDER" "$TRIAGE_DOCS" | tee -a "$GITHUB_OUTPUT"
 
       # Reads the payload, Claude's outcome and the diff; writes .triage/pr-body.md or .triage/issue-body.md and
       # says which (outcome=pr | issue) with the title. The app's words in the body (docs, resultsPage) come from
       # its triage config as the base branch has it, not as Claude may have left it in the working tree.
       - name: Read the outcome
-        if: steps.cap.outputs.capped == 'false'
+        if: steps.cap.outputs.capped == 'false' && steps.key.outputs.ready == 'true' && steps.access.outputs.refused == 'false'
         id: outcome
         run: |
           git show "HEAD:$TRIAGE_CONFIG" > "$RUNNER_TEMP/triage-config.json"
@@ -315,9 +371,15 @@ jobs:
           ISSUE_URL: ${{ steps.issue.outputs.url }}
           OUTCOME: ${{ steps.outcome.outputs.outcome }}
           SUMMARY: ${{ steps.outcome.outputs.summary }}
+          AI_READY: ${{ steps.key.outputs.ready }}
+          REFUSED_NOTE: ${{ steps.access.outputs.note }}
         run: |
           [ -n "$TRIAGE_CALLBACK_SECRET" ] || { echo "::warning::TRIAGE_CALLBACK_SECRET is not set; the function was not told the outcome ($TRIAGE_DOCS)."; exit 0; }
-          if [ -n "$PR_URL" ]; then
+          if [ "$AI_READY" = "false" ]; then
+            body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "No AI sign-in is set for the triage ($TRIAGE_DOCS); sent again once it is." '{fingerprint:$fp,status:"new",note:$note}')"
+          elif [ -n "$REFUSED_NOTE" ]; then
+            body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "$REFUSED_NOTE" '{fingerprint:$fp,status:"new",note:$note}')"
+          elif [ -n "$PR_URL" ]; then
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$PR_URL" --arg note "$SUMMARY" '{fingerprint:$fp,status:"pr_open",pr_url:$url,note:$note}')"
           elif [ -n "$ISSUE_URL" ]; then
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$ISSUE_URL" --arg note "$SUMMARY" '{fingerprint:$fp,status:"issue_open",issue_url:$url,note:$note}')"

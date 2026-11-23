@@ -37,6 +37,12 @@ jobs:
       cache: ''
       daily-cap: 5
     secrets:
+      # Claude Code runs on AWS Bedrock when these three are set; AWS_SESSION_TOKEN only for temporary keys.
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      # Used only when the AWS secrets are not set.
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       TRIAGE_CALLBACK_SECRET: ${{ secrets.TRIAGE_CALLBACK_SECRET }}
       TRIAGE_GITHUB_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN }}

@@ -98,8 +98,8 @@ test('the reusable workflow runs the scripts and the template from the shared ch
   assert.ok(SHARED.includes(`        default: ${SHARED_REPO}\n`), 'shared-repo defaults to this repository');
   // Every node call is a script under the shared folder; the template too.
   const nodeCalls = SHARED.split('\n').filter((l) => /^\s*node /.test(l));
-  assert.equal(nodeCalls.length, 3);
-  for (const l of nodeCalls) assert.match(l, /^\s*node "\$TRIAGE_SHARED\/scripts\/triage-(render|outcome)\.mjs" /);
+  assert.equal(nodeCalls.length, 4);
+  for (const l of nodeCalls) assert.match(l, /^\s*node "\$TRIAGE_SHARED\/scripts\/triage-(render|access|outcome)\.mjs" /);
   assert.ok(SHARED.includes('"$TRIAGE_SHARED/prompt/PROMPT.template.md"'));
   assert.ok(
     SHARED.includes(
@@ -154,6 +154,10 @@ test('the example caller keeps its trigger, group and permissions and passes eve
   const { config } = loadConfig(CONFIG);
   assert.equal(callerInput('docs'), config.docs);
   for (const name of [
+    'AWS_ACCESS_KEY_ID',
+    'AWS_SECRET_ACCESS_KEY',
+    'AWS_REGION',
+    'AWS_SESSION_TOKEN',
     'ANTHROPIC_API_KEY',
     'TRIAGE_CALLBACK_SECRET',
     'TRIAGE_GITHUB_TOKEN',

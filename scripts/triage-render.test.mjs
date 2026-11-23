@@ -154,6 +154,10 @@ test('the example caller keeps its trigger, group and permissions and passes eve
   const { config } = loadConfig(CONFIG);
   assert.equal(callerInput('docs'), config.docs);
   for (const name of [
+    'AWS_ACCESS_KEY_ID',
+    'AWS_SECRET_ACCESS_KEY',
+    'AWS_REGION',
+    'AWS_SESSION_TOKEN',
     'ANTHROPIC_API_KEY',
     'TRIAGE_CALLBACK_SECRET',
     'TRIAGE_GITHUB_TOKEN',

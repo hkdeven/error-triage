@@ -1,6 +1,6 @@
 {
   "name": "error-triage",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Shared automatic error triage for Allied apps: the function logic, the reusable workflow, the prompt template and the scripts.",
   "type": "module",

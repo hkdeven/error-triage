@@ -1,0 +1,195 @@
+// Tests for the reusable workflow's choice of AI provider and its no-sign-in path. Run with:
+// node --test scripts/triage-workflow.test.mjs (npm run test:scripts). The steps' own shell scripts are taken out of
+// .github/workflows/triage.yml and run here with bash, as GitHub runs them, so what is tested is what runs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const SHARED = readFileSync(join(root, '.github/workflows/triage.yml'), 'utf8');
+
+/** One step of the triage job by its name: its `if:`, its env (name to raw value) and its `run: |` script. */
+const step = (name) => {
+  const lines = SHARED.split('\n');
+  const start = lines.indexOf(`      - name: ${name}`);
+  assert.ok(start >= 0, `the workflow has a step named ${name}`);
+  let end = lines.findIndex((l, i) => i > start && /^      - /.test(l));
+  if (end < 0) end = lines.length;
+  const body = lines.slice(start + 1, end);
+  const ifLine = body.find((l) => l.startsWith('        if: '));
+  const env = {};
+  const envAt = body.indexOf('        env:');
+  if (envAt >= 0)
+    for (const l of body.slice(envAt + 1)) {
+      const m = /^          ([A-Z_]+): (.*)$/.exec(l);
+      if (!m) break;
+      env[m[1]] = m[2];
+    }
+  const runAt = body.indexOf('        run: |');
+  const run = runAt < 0 ? '' : body.slice(runAt + 1).filter((l) => l.startsWith('          ') || l === '').map((l) => l.slice(10)).join('\n');
+  return { if: ifLine ? ifLine.slice(12) : '', env, run };
+};
+
+const tmp = () => mkdtempSync(join(tmpdir(), 'triage-workflow-'));
+
+/** Runs a script the way GitHub runs a `run:` step: bash, -e and pipefail, no profile. */
+const bash = (script, env) =>
+  spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, ...env },
+  });
+
+/** The step outputs a run wrote to GITHUB_OUTPUT. */
+const outputs = (file) =>
+  Object.fromEntries(
+    readFileSync(file, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+  );
+
+const AWS = { AWS_ACCESS_KEY_ID: 'test-key-id', AWS_SECRET_ACCESS_KEY: 'test-secret', AWS_REGION: 'us-east-1' };
+
+/** Runs the provider step with the given secrets and model input; returns its outputs and output text. */
+const choose = (secrets, model = '') => {
+  const out = join(tmp(), 'output');
+  writeFileSync(out, '');
+  const r = bash(step('Choose the AI provider').run, { ...secrets, MODEL: model, GITHUB_OUTPUT: out, TRIAGE_DOCS: 'docs/error-triage.md' });
+  assert.equal(r.status, 0, r.stderr);
+  return { out: outputs(out), text: r.stdout };
+};
+
+test('the provider: Bedrock when the three AWS secrets are set, even with ANTHROPIC_API_KEY too', () => {
+  assert.deepEqual(choose({ ...AWS, ANTHROPIC_API_KEY: 'test-api-key' }).out, {
+    ready: 'true',
+    provider: 'bedrock',
+    model: 'us.anthropic.claude-opus-5-5',
+  });
+  assert.deepEqual(choose(AWS, 'us.anthropic.other-model').out.model, 'us.anthropic.other-model');
+});
+
+test('the provider: the Claude API when an AWS secret is missing and ANTHROPIC_API_KEY is set, as before', () => {
+  for (const missing of Object.keys(AWS)) {
+    const secrets = { ...AWS, [missing]: '', ANTHROPIC_API_KEY: 'test-api-key' };
+    assert.deepEqual(choose(secrets).out, { ready: 'true', provider: 'api', model: 'claude-opus-5-5' }, missing);
+  }
+  assert.equal(choose({ ANTHROPIC_API_KEY: 'test-api-key' }, 'claude-other').out.model, 'claude-other');
+});
+
+test('the provider: neither is not ready, and the message names the AWS secrets first', () => {
+  const { out, text } = choose({ AWS_REGION: 'us-east-1' });
+  assert.deepEqual(out, { ready: 'false' });
+  assert.match(text, /^::error::No AI sign-in is set/m);
+  assert.ok(text.indexOf('AWS_ACCESS_KEY_ID') < text.indexOf('ANTHROPIC_API_KEY'));
+  assert.ok(text.includes('AWS_SECRET_ACCESS_KEY') && text.includes('AWS_REGION'));
+});
+
+/** A value of the Run step's env as GitHub would give it, for the provider the first step chose. */
+const evaluate = (raw, chosen, secrets) => {
+  const m = /^\$\{\{ steps\.key\.outputs\.provider == '(\w+)' && (.+) \|\| '' \}\}$/.exec(raw);
+  if (!m) {
+    const plain = /^\$\{\{ steps\.key\.outputs\.(\w+) \}\}$/.exec(raw);
+    if (plain) return chosen[plain[1]] ?? '';
+    return raw.replace(/^'(.*)'$/, '$1');
+  }
+  if (chosen.provider !== m[1]) return '';
+  const value = m[2];
+  if (/^'.*'$/.test(value)) return value.slice(1, -1);
+  const secret = /^secrets\.([A-Z_]+)$/.exec(value);
+  if (secret) return secrets[secret[1]] ?? '';
+  const output = /^steps\.key\.outputs\.(\w+)$/.exec(value);
+  assert.ok(output, `an env value the test can read: ${raw}`);
+  return chosen[output[1]] ?? '';
+};
+
+/** The environment Claude Code starts with: the Run step's env, then its script up to the call. */
+const claudeEnv = (secrets, model = '') => {
+  const chosen = choose(secrets, model).out;
+  const run = step('Run Claude Code');
+  const env = Object.fromEntries(Object.entries(run.env).map(([k, v]) => [k, evaluate(v, chosen, secrets)]));
+  const before = run.run.slice(0, run.run.indexOf('set +e'));
+  const r = bash(`${before}\nenv`, env);
+  assert.equal(r.status, 0, r.stderr);
+  const seen = Object.fromEntries(
+    r.stdout
+      .split('\n')
+      .filter((l) => /^(CLAUDE_CODE_|AWS_|ANTHROPIC_|MODEL=)/.test(l))
+      .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+  );
+  return seen;
+};
+
+test('Claude Code on Bedrock: the Bedrock switch, the region and the keys, the Opus 5.5 profile, and no ANTHROPIC_API_KEY', () => {
+  assert.deepEqual(claudeEnv({ ...AWS, ANTHROPIC_API_KEY: 'test-api-key' }), {
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    AWS_ACCESS_KEY_ID: 'test-key-id',
+    AWS_SECRET_ACCESS_KEY: 'test-secret',
+    AWS_REGION: 'us-east-1',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'us.anthropic.claude-opus-5-5',
+    MODEL: 'us.anthropic.claude-opus-5-5',
+  });
+  assert.equal(claudeEnv({ ...AWS, AWS_SESSION_TOKEN: 'test-session' }).AWS_SESSION_TOKEN, 'test-session');
+});
+
+test('Claude Code on the Claude API: the key and claude-opus-5-5, as before, and nothing of AWS', () => {
+  assert.deepEqual(claudeEnv({ AWS_REGION: 'us-east-1', ANTHROPIC_API_KEY: 'test-api-key' }), {
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+    ANTHROPIC_API_KEY: 'test-api-key',
+    MODEL: 'claude-opus-5-5',
+  });
+});
+
+test('Claude Code is given the chosen model and keeps its turn and spend guards', () => {
+  const { run } = step('Run Claude Code');
+  assert.ok(run.includes('--model "$MODEL" \\'));
+  assert.doesNotMatch(run, /--model claude/);
+  assert.ok(run.includes('--max-turns 120 \\'));
+  assert.ok(run.includes('--max-budget-usd 20 \\'));
+});
+
+test('with no AI sign-in nothing is rendered, run or opened', () => {
+  for (const name of ['Render the prompt and the allowed tools', 'Run Claude Code', 'Read the outcome'])
+    assert.ok(step(name).if.includes("steps.key.outputs.ready == 'true'"), name);
+  // The pull request and the issue need an outcome, which only Read the outcome gives.
+  assert.ok(step('Open the pull request').if.includes("steps.outcome.outputs.outcome == 'pr'"));
+  assert.ok(step('Open the issue').if.includes("steps.outcome.outputs.outcome == 'issue'"));
+});
+
+/** Runs Tell the function with a curl that writes the body it is given; returns that body. */
+const tell = (env) => {
+  const dir = tmp();
+  writeFileSync(join(dir, 'curl'), `#!/bin/bash\nwhile [ $# -gt 0 ]; do [ "$1" = "-d" ] && printf '%s' "$2" > "${dir}/body.json"; shift; done\n`);
+  chmodSync(join(dir, 'curl'), 0o755);
+  const r = bash(step('Tell the function').run, {
+    FINGERPRINT: 'a1b2c3d4',
+    TRIAGE_DOCS: 'docs/error-triage.md',
+    RESULT_URL: 'https://example.test/result',
+    TRIAGE_CALLBACK_SECRET: 'test-callback',
+    GITHUB_REPOSITORY: 'Some-Org/some-app',
+    GITHUB_RUN_ID: '42',
+    ...env,
+    PATH: `${dir}:${process.env.PATH}`,
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(readFileSync(join(dir, 'body.json'), 'utf8'));
+};
+
+test('with no AI sign-in the function is told the group is still new, so it is sent again once the sign-in is set', () => {
+  assert.deepEqual(tell({ AI_READY: 'false' }), {
+    fingerprint: 'a1b2c3d4',
+    status: 'new',
+    note: 'No AI sign-in is set for the triage (docs/error-triage.md); sent again once it is.',
+  });
+});
+
+test('the other callbacks are as before', () => {
+  assert.equal(tell({ AI_READY: 'true', ISSUE_URL: 'https://github.com/Some-Org/some-app/issues/7', SUMMARY: 's' }).status, 'issue_open');
+  assert.equal(tell({ AI_READY: 'true', PR_URL: 'https://github.com/Some-Org/some-app/pull/8', SUMMARY: 's' }).status, 'pr_open');
+  // A run that stopped before the provider was chosen (an install that failed) is "did not finish", as before.
+  assert.match(tell({ AI_READY: '' }).note, /^The triage run did not finish: https:\/\/github\.com\/Some-Org\/some-app\/actions\/runs\/42$/);
+});

@@ -119,7 +119,7 @@ The secrets, all optional so that a missing one is reported by the step that nee
 |---|---|
 | `AWS_ACCESS_KEY_ID` | The access key of the AWS user Claude Code runs on Bedrock with (see "Claude Code on AWS Bedrock") |
 | `AWS_SECRET_ACCESS_KEY` | The secret of that access key |
-| `AWS_REGION` | The AWS region Bedrock is called in, for example `us-east-1` |
+| `AWS_REGION` | The AWS region Bedrock is called in, for example `us-east-1`. A US region, because the default model is the US inference profile |
 | `AWS_SESSION_TOKEN` | Only for temporary AWS keys: the session token that goes with them |
 | `ANTHROPIC_API_KEY` | The Claude API key Claude Code runs with when the three AWS secrets are not set |
 | `TRIAGE_CALLBACK_SECRET` | The shared secret the app's function checks on the outcome; the same value in the app's function settings |

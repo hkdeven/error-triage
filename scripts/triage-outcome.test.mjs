@@ -209,6 +209,10 @@ test('plainSummaryOf: at most 400 characters, cut at the end of a word', () => {
   assert.equal(plainSummaryOf({ summary: exact.replaceAll(' ', ' \n  ') }), exact);
   // One word longer than the limit has no boundary to cut at: it is cut at the limit.
   assert.equal(plainSummaryOf({ summary: 'x'.repeat(900) }), 'x'.repeat(400));
+  // The same for a very long word after a few short ones: cut at the limit, never down to a stub.
+  assert.equal(plainSummaryOf({ summary: `See ${'x'.repeat(900)}` }), `See ${'x'.repeat(396)}`);
+  // Control characters are white space, so none reaches the function.
+  assert.equal(plainSummaryOf({ summary: 'The save\u0000failed.\u001b \u0085It is fixed.\u007f' }), 'The save failed. It is fixed.');
   // Never half of a two-unit character at the cut.
   const pair = String.fromCodePoint(0x1d11e);
   const halved = plainSummaryOf({ summary: `${'x'.repeat(399)}${pair}${'x'.repeat(50)}` });

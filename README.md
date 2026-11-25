@@ -338,7 +338,7 @@ When a run ends, the workflow posts one JSON body to the app's result address, w
 | `status` | yes | `pr_open`, `issue_open`, or `new` when nothing was opened (the daily cap, no AI sign-in, a refused sign-in, a run that did not finish) |
 | `pr_url` | with `pr_open` | The pull request |
 | `issue_url` | with `issue_open` | The issue |
-| `note` | yes | One sentence for the people who look after the app, made from the cause and the fix; at most 300 characters |
+| `note` | yes | One sentence for the people who look after the app, for a pull request or an issue made from the cause and the fix and at most 300 characters, otherwise the reason nothing was opened |
 | `summary` | no | Since v1.2.0. Claude's plain summary for a reader with no technical background: one or two sentences saying what went wrong and what was found or proposed. A string of 1 to 400 characters, on one line |
 
 The rules for `summary`:
@@ -346,7 +346,7 @@ The rules for `summary`:
 - The prompt asks Claude for it as `summary` in `.triage/outcome.json`, for every outcome: plain English, no
   jargon, no code identifiers, no file paths, no long dashes, no emoji.
 - `scripts/triage-outcome.mjs` trims it, makes every run of white space one space and keeps at most 400
-  characters, cut at the end of a word.
+  characters, cut at the end of a word (a single very long word is cut at the limit).
 - Only a `pr_open` or `issue_open` result carries it, and only when Claude wrote one. Otherwise the field is not
   in the body at all: never an empty string, never `null`, never a stand-in. A function must treat it as
   optional.

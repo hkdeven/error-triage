@@ -310,6 +310,8 @@ jobs:
       # Reads the payload, Claude's outcome and the diff; writes .triage/pr-body.md or .triage/issue-body.md and
       # says which (outcome=pr | issue) with the title. The app's words in the body (docs, resultsPage) come from
       # its triage config as the base branch has it, not as Claude may have left it in the working tree.
+      # Two outputs with close names: summary is the sentence for the function's note; plain_summary is Claude's
+      # own summary in plain words (summary in outcome.json), there only when Claude wrote one.
       - name: Read the outcome
         if: steps.cap.outputs.capped == 'false' && steps.key.outputs.ready == 'true' && steps.access.outputs.refused == 'false'
         id: outcome
@@ -363,6 +365,11 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Issue: $url"
 
+      # The result as the function gets it: fingerprint, status, the link and the note, as always. Since v1.2.0 a
+      # pull request or an issue also carries summary, Claude's plain summary, when Claude wrote one; without one
+      # the field is not in the body at all (never empty, never a stand-in), and a result that opens nothing
+      # (no sign-in, a refusal, a run that did not finish) never has it. It reaches the shell as a value
+      # (PLAIN_SUMMARY) and jq as an argument, never as part of the script.
       - name: Tell the function
         if: always() && steps.cap.outputs.capped == 'false'
         env:
@@ -371,6 +378,7 @@ jobs:
           ISSUE_URL: ${{ steps.issue.outputs.url }}
           OUTCOME: ${{ steps.outcome.outputs.outcome }}
           SUMMARY: ${{ steps.outcome.outputs.summary }}
+          PLAIN_SUMMARY: ${{ steps.outcome.outputs.plain_summary }}
           AI_READY: ${{ steps.key.outputs.ready }}
           REFUSED_NOTE: ${{ steps.access.outputs.note }}
         run: |
@@ -380,9 +388,9 @@ jobs:
           elif [ -n "$REFUSED_NOTE" ]; then
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "$REFUSED_NOTE" '{fingerprint:$fp,status:"new",note:$note}')"
           elif [ -n "$PR_URL" ]; then
-            body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$PR_URL" --arg note "$SUMMARY" '{fingerprint:$fp,status:"pr_open",pr_url:$url,note:$note}')"
+            body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$PR_URL" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" '{fingerprint:$fp,status:"pr_open",pr_url:$url,note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
           elif [ -n "$ISSUE_URL" ]; then
-            body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$ISSUE_URL" --arg note "$SUMMARY" '{fingerprint:$fp,status:"issue_open",issue_url:$url,note:$note}')"
+            body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$ISSUE_URL" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" '{fingerprint:$fp,status:"issue_open",issue_url:$url,note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
           else
             run_url="https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "The triage run did not finish: $run_url" '{fingerprint:$fp,status:"new",note:$note}')"

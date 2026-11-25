@@ -500,6 +500,21 @@ describe('the callback', () => {
     ).toThrow(/note/);
   });
 
+  it('takes a result that carries the plain summary (workflow v1.2.0 on) exactly as one without it', async () => {
+    // The workflow may be ahead of an app's copy of this file: the extra top-level field must change nothing.
+    const without = { fingerprint: 'deadbeef', status: 'pr_open', pr_url: PR, note: 'The null check.' };
+    const withIt = { ...without, summary: 'Saving a job failed. A fix is proposed.' };
+    expect(readResult(withIt)).toEqual(readResult(without));
+    const { store, triage } = memoryStore([], [existingRow()]);
+    const result = await handle(
+      { method: 'POST', path: 'result', body: withIt, isService: false, secretHeader: 'shared-secret' },
+      depsOf(store),
+    );
+    expect(result).toEqual({ status: 200, body: { ok: true, fingerprint: 'deadbeef', status: 'pr_open' } });
+    expect(triage[0]).toMatchObject({ status: 'pr_open', pr_url: PR, note: 'The null check.' });
+    expect(triage[0]).not.toHaveProperty('summary');
+  });
+
   it('checks the shared secret in constant time, and refuses everything when the project has none', () => {
     const ok = { callbackSecret: 'shared-secret', sameSecret: (a: string, b: string) => a === b };
     expect(() => checkCallbackSecret('shared-secret', ok)).not.toThrow();

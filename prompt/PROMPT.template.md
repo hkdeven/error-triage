@@ -61,6 +61,7 @@ Write two files (create the folder with `mkdir -p .triage` if it is not there):
 {
   "outcome": "fixed",
   "title": "A short title in plain words, under 70 characters, naming the page and what now works",
+  "summary": "One or two plain sentences for a reader with no technical background: what went wrong and what you found or propose.",
   "cause": "One or two sentences: what went wrong and why.",
   "fix": "One or two sentences: what you changed.",
   "test": "The test file and the test name that fails before and passes after, or null.",
@@ -78,6 +79,11 @@ Write two files (create the folder with `mkdir -p .triage` if it is not there):
 - `not_fixed`: you reproduced it but the correct fix is larger than one small change, or a decision is needed.
   Leave the failing test in place only if it is correct and skipped (`it.skip`) with a comment saying why; otherwise
   leave the working tree clean.
+
+`summary` is the first thing a person with no technical background reads about this error, so write it for them
+and write it for every outcome, fixed or not: one or two sentences in plain English saying what went wrong and
+what you found or propose. No jargon. No code identifiers: no names of functions, variables, tables, fields or
+secrets as the code spells them. No file paths. No em or en dashes. No emoji. Under 400 characters.
 
 `.triage/explanation.md`: the explanation a colleague who did not see the code reads first. Plain words, no
 jargon, short. Four short parts with these headings: `What people saw`, `Why`, `What changes`, `How it was checked`.

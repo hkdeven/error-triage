@@ -26,7 +26,7 @@ Here, the same for every app:
 | `prompt/PROMPT.template.md` | What Claude is told, as a template with named placeholders |
 | `scripts/triage-render.mjs` | Fills the template from the app's config and prompt parts, and builds the list of tools Claude may use |
 | `scripts/triage-access.mjs` | Tells a run the provider refused (sign-in or model) from an ordinary one |
-| `scripts/triage-outcome.mjs` | Decides between a pull request and an issue and writes its body |
+| `scripts/triage-outcome.mjs` | Decides between a pull request and an issue, writes its body and readies Claude's plain summary for the function |
 | `scripts/release.mjs`, `targets.json`, `.github/workflows/release.yml` | The release: a pull request into each listed app |
 | `fixtures/example-app/` | A made-up app (config, prompt parts, `TriageApp`, calling workflow) that the tests run on, and a pattern to copy |
 
@@ -317,8 +317,52 @@ in the app that compares them (`src/logic.test.ts` here does it for the example 
 - The repository secrets the calling workflow passes on (the table above).
 - A page that shows each group's status and link, and a triage document at the `docs` path.
 
+## What the function is told
+
+When a run ends, the workflow posts one JSON body to the app's result address, with the callback secret in the
+`x-triage-secret` header. A pull request with a plain summary:
+
+```json
+{
+  "fingerprint": "e6d061c3",
+  "status": "pr_open",
+  "pr_url": "https://github.com/Example-Org/example-app/pull/412",
+  "note": "The save runs first; the planner step is skipped when it is not set up.",
+  "summary": "Saving a change to a job failed because the planning step was not set up. The save now goes through and the planning step is skipped until it is set up."
+}
+```
+
+| Field | Always there | What it is |
+|---|---|---|
+| `fingerprint` | yes | The eight hex characters naming the group |
+| `status` | yes | `pr_open`, `issue_open`, or `new` when nothing was opened (the daily cap, no AI sign-in, a refused sign-in, a run that did not finish) |
+| `pr_url` | with `pr_open` | The pull request |
+| `issue_url` | with `issue_open` | The issue |
+| `note` | yes | One sentence for the people who look after the app, made from the cause and the fix; at most 300 characters |
+| `summary` | no | Since v1.2.0. Claude's plain summary for a reader with no technical background: one or two sentences saying what went wrong and what was found or proposed. A string of 1 to 400 characters, on one line |
+
+The rules for `summary`:
+
+- The prompt asks Claude for it as `summary` in `.triage/outcome.json`, for every outcome: plain English, no
+  jargon, no code identifiers, no file paths, no long dashes, no emoji.
+- `scripts/triage-outcome.mjs` trims it, makes every run of white space one space and keeps at most 400
+  characters, cut at the end of a word.
+- Only a `pr_open` or `issue_open` result carries it, and only when Claude wrote one. Otherwise the field is not
+  in the body at all: never an empty string, never `null`, never a stand-in. A function must treat it as
+  optional.
+- It is in Claude's words, so an app shows it as text, never as markup.
+- Nothing else in the body changed with it. The `handle` and `readResult` of `logic.ts` read the fields they know
+  and pass over any other, so a function on an earlier `logic.ts` takes a result with `summary` as it took one
+  without. `logic.ts` does not store it: an app that wants it reads `summary` from the request body in its own
+  wiring.
+
 ## Releases
 
+- v1.2.0: each pull request or issue result may carry `summary`, Claude's plain summary of what went wrong and
+  what was found or proposed, for a reader with no technical background (see "What the function is told"). The
+  prompt asks for it, the outcome step tidies it and caps it at 400 characters, and the field is left out when
+  there is none. `src/logic.ts` is unchanged, so the release opens no pull request in an app already on v1.1.0's
+  copy. No app needs to change anything; an app shows the summary once its own function reads the new field.
 - v1.1.0: Claude Code runs on AWS Bedrock when the app passes the AWS secrets, and on the Claude API with
   `ANTHROPIC_API_KEY` otherwise; a new optional `model` input. A run with no AI sign-in now opens nothing and
   leaves the group `new`, so it is sent again once a sign-in is set (before, it opened an issue and the group

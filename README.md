@@ -7,10 +7,12 @@ Shared automatic error triage for A360 and, later, the Manufacturing Tool.
 An app writes every error a person is shown to an error log. Every quarter hour the app's own function groups
 the new rows by what they have in common (a fingerprint) and sends each new group to GitHub. A workflow then runs
 Claude Code on the app's code: it finds the cause, writes a failing test where it can, makes the smallest fix and
-opens a pull request for review, or an issue with what it found when it cannot. The workflow tells the app's
-function the outcome, so the app can show a link beside each error.
+opens a pull request for review, or an issue with what it found when it cannot. When it can show that nothing
+needs to change, it opens nothing and says why. The workflow tells the app's function the outcome, so the app can
+show a link or the reason beside each error.
 
-Nothing merges on its own. A pull request from the triage is reviewed and merged like any other change.
+Nothing merges on its own. A pull request from the triage is reviewed and merged like any other change. The triage
+never closes an issue or a pull request either.
 
 This repository holds the half of that which is the same for every app, so that the apps stay in step. It names
 no app. Everything that differs from one app to the next reaches it as a value the app passes in.
@@ -24,9 +26,9 @@ Here, the same for every app:
 | `src/logic.ts` | The pure logic of the app's function: the fingerprint, the grouping, what GitHub receives, which groups are sent and which are only counted, and the callback. It takes the app's values as a `TriageApp`. Each app runs a copy of this file, replaced by a pull request on every release |
 | `.github/workflows/triage.yml` | The reusable workflow (`on: workflow_call`) that does the work for one error group |
 | `prompt/PROMPT.template.md` | What Claude is told, as a template with named placeholders |
-| `scripts/triage-render.mjs` | Fills the template from the app's config and prompt parts, and builds the list of tools Claude may use |
+| `scripts/triage-render.mjs` | Fills the template from the app's config and prompt parts, adds a person's note from the payload when there is one, and builds the list of tools Claude may use |
 | `scripts/triage-access.mjs` | Tells a run the provider refused (sign-in or model) from an ordinary one |
-| `scripts/triage-outcome.mjs` | Decides between a pull request and an issue, writes its body and readies Claude's plain summary for the function |
+| `scripts/triage-outcome.mjs` | Decides between a pull request, an issue and nothing to do, writes the body and readies Claude's plain summary for the function |
 | `scripts/release.mjs`, `targets.json`, `.github/workflows/release.yml` | The release: a pull request into each listed app |
 | `fixtures/example-app/` | A made-up app (config, prompt parts, `TriageApp`, calling workflow) that the tests run on, and a pattern to copy |
 
@@ -276,6 +278,10 @@ repository:
 
 `node scripts/triage-render.mjs prompt /path/to/app/tools/triage/config.json prompt/PROMPT.template.md uat`
 
+Add the path of a payload file as a fifth argument to see the prompt with a person's note in it (see "A note from a
+person"); `fixtures/example-app/payload.guidance.json` is one, and `fixtures/example-app/PROMPT.guidance.expected.md`
+is the prompt it makes.
+
 ### 4. The function
 
 The app's function is its own: it reads its own tables and holds its own secrets. It needs three files.
@@ -335,11 +341,38 @@ When a run ends, the workflow posts one JSON body to the app's result address, w
 | Field | Always there | What it is |
 |---|---|---|
 | `fingerprint` | yes | The eight hex characters naming the group |
-| `status` | yes | `pr_open`, `issue_open`, or `new` when nothing was opened (the daily cap, no AI sign-in, a refused sign-in, a run that did not finish) |
-| `pr_url` | with `pr_open` | The pull request |
-| `issue_url` | with `issue_open` | The issue |
-| `note` | yes | One sentence for the people who look after the app, for a pull request or an issue made from the cause and the fix and at most 300 characters, otherwise the reason nothing was opened |
+| `status` | yes | `pr_open`, `issue_open`, `ignored` when Claude showed that nothing needs to change (since v1.3.0), or `new` when the run did not happen (the daily cap, no AI sign-in, a refused sign-in, a run that did not finish) |
+| `pr_url` | with `pr_open` only | The pull request |
+| `issue_url` | with `issue_open` only | The issue |
+| `note` | yes | One sentence for the people who look after the app, at most 300 characters: for a pull request or an issue made from the cause and the fix, for `ignored` Claude's reason in plain English, for `new` the reason the run did not happen |
 | `summary` | no | Since v1.2.0. Claude's plain summary for a reader with no technical background: one or two sentences saying what went wrong and what was found or proposed. A string of 1 to 400 characters, on one line |
+
+Nothing to do, since v1.3.0:
+
+```json
+{
+  "fingerprint": "e6d061c3",
+  "status": "ignored",
+  "note": "The person was offline when they saved, and the page told them to try again.",
+  "summary": "A save did not go through because the connection dropped. The page said so, and nothing needs to change."
+}
+```
+
+The rules for nothing to do:
+
+- Claude ends with `"outcome": "nothing_to_do"` and a `"reason"` in `.triage/outcome.json` only when the payload
+  and the code show that no change is needed: a later build already fixed it, the person was offline, a one-off
+  outside the app's control, or the app did what it is meant to do. The prompt sets a high bar and sends every
+  doubt to an issue, as before.
+- `scripts/triage-outcome.mjs` takes it only with a reason and with no change left in the tree. Without either it
+  is an issue, as before, and the issue says which was missing.
+- The workflow then opens no pull request and no issue. The body has `status: "ignored"`, the reason as `note`
+  (one line, at most 300 characters) and `summary` on the same terms as the others. It has no `pr_url` and no
+  `issue_url`.
+- When an earlier run left an issue open for the group, the workflow adds the reason to it as a comment and leaves
+  it open. Nothing in the workflow closes an issue or a pull request.
+- `logic.ts` of every release takes this body: `readResult` has always taken `ignored` with a note and no links.
+  A link an earlier result stored stays on the row.
 
 The rules for `summary`:
 
@@ -347,17 +380,84 @@ The rules for `summary`:
   jargon, no code identifiers, no file paths, no long dashes, no emoji.
 - `scripts/triage-outcome.mjs` trims it, makes every run of white space one space and keeps at most 400
   characters, cut at the end of a word (a single very long word is cut at the limit).
-- Only a `pr_open` or `issue_open` result carries it, and only when Claude wrote one. Otherwise the field is not
-  in the body at all: never an empty string, never `null`, never a stand-in. A function must treat it as
-  optional.
+- Only a `pr_open`, `issue_open` or (since v1.3.0) `ignored` result carries it, and only when Claude wrote one.
+  Otherwise the field is not in the body at all: never an empty string, never `null`, never a stand-in. A function
+  must treat it as optional.
 - It is in Claude's words, so an app shows it as text, never as markup.
 - Nothing else in the body changed with it. The `handle` and `readResult` of `logic.ts` read the fields they know
   and pass over any other, so a function on an earlier `logic.ts` takes a result with `summary` as it took one
   without. `logic.ts` does not store it: an app that wants it reads `summary` from the request body in its own
   wiring.
 
+## A note from a person
+
+Since v1.3.0 the dispatch payload (the `client_payload` of the `repository_dispatch`) may carry one more top-level
+field, `guidance`: what a person at the app wrote about what an earlier run on the group missed.
+
+```json
+{
+  "fingerprint": "e6d061c3",
+  "count": 3,
+  "kind": "server",
+  "route": "/jobs/:id",
+  "message": "Something went wrong on the server. Try again, or report the problem.",
+  "first_seen": "2026-10-29T14:01:00Z",
+  "last_seen": "2026-10-29T14:40:00Z",
+  "sample": {},
+  "guidance": "It only happens on sample jobs. Look at the planner step in the save, not at the form."
+}
+```
+
+The rules for `guidance`:
+
+- Optional, and a string. A payload without it, or with one that is empty, only white space or not a string,
+  behaves exactly as before: the prompt is byte for byte the one a run without a note gets
+  (`fixtures/example-app/PROMPT.expected.md`).
+- The app trims it and caps it at 2,000 characters before sending. It is capped again here, in the payload file
+  Claude reads and in the prompt.
+- `logic.ts` does not send it. An app that offers it adds the field to the payload in its own wiring, when a
+  person asks for a group to be looked at again. It is the ninth top-level key of the ten GitHub allows.
+- The calling workflow needs no change: it already passes the whole payload.
+- `scripts/triage-render.mjs` reads it from the payload file and puts it in a section of its own in the prompt.
+  The note is a person's free text, so it is treated as untrusted: every kind of line break becomes a plain one,
+  control characters become spaces, and every line of it is written behind `> ` between a start line and an end
+  line. Nothing in a note can end its section, start another or be filled as a placeholder.
+- The prompt tells Claude it is a hint from a person about where to look: weigh it, check it against the code and
+  the payload, and answer it in `summary`.
+- It never widens what the triage may do. The allowed tools come from the config alone, and the run still ends in
+  a pull request, an issue or nothing to do in the app's repository. A note that asks for anything else (a merge,
+  a push to a base branch, a secret) is not followed, and the explanation says it asked.
+- No other step reads it: it is in no pull request or issue body and in nothing the function is told.
+
+## An ignored error that happens again
+
+Since v1.3.0 of `logic.ts`, an ignored error that happens again goes back to `new` by itself, the same way a fixed
+one does: the status is `new`, the stored issue link is cleared, the note is "Came back after it was ignored."
+(a fixed one keeps "Came back after the fix."), and it is sent to the triage again. It makes no difference who
+ignored it, a person or the triage's "nothing to do". An ignored group with no new errors is left as it is, and an
+error seen only on a developer's own machine stays ignored and is never sent.
+
+So an error the triage keeps answering with "nothing to do" is looked at again each time it comes back, within the
+daily cap and the five sends a run.
+
+This rule is in `logic.ts`, so an app has it once it merges the release's pull request and deploys. Until then
+its copy keeps an ignored error ignored, and everything else here works with that copy.
+
 ## Releases
 
+- v1.3.0: three things.
+  - A third verdict, "nothing to do": when Claude shows that nothing needs to change, the workflow opens nothing
+    and tells the function `status: "ignored"` with the reason as `note` and the plain `summary` (see "What the
+    function is told"). An issue an earlier run left open gets the reason as a comment and stays open.
+  - A note from a person: the payload may carry `guidance`, which reaches the prompt as a fenced hint (see "A note
+    from a person"). A caller that sends none gets the prompt it got before.
+  - An ignored error that happens again goes back to `new` and is sent again (see "An ignored error that happens
+    again").
+
+  `src/logic.ts` changed for the third, so this release opens a pull request in every app in `targets.json` that
+  replaces its copy; the app has that rule once it merges and deploys it. The first two need nothing from an app:
+  an app on an earlier `logic.ts` and an earlier function takes an `ignored` result as it always could, and shows
+  the reason and offers the note once its own function and page do.
 - v1.2.0: each pull request or issue result may carry `summary`, Claude's plain summary of what went wrong and
   what was found or proposed, for a reader with no technical background (see "What the function is told"). The
   prompt asks for it, the outcome step tidies it and caps it at 400 characters, and the field is left out when
@@ -439,6 +539,8 @@ What that means here:
   request, with actionlint over the workflows.
 - The tests run on the made-up app in `fixtures/example-app`. A test fails when a shared file names an app.
 - To change what Claude is told, change `prompt/PROMPT.template.md` and `fixtures/example-app/PROMPT.expected.md`
-  in the same pull request, so the change is read as a prompt and not only as a template.
+  in the same pull request, so the change is read as a prompt and not only as a template. The same prompt with a
+  person's note in it is `fixtures/example-app/PROMPT.guidance.expected.md`; a change to the template outside its
+  `{{#guidance}}` section changes both files, and a change inside it changes only that one.
 - Do not reformat `src/logic.ts`: each app holds a copy, and a reformat is a pull request in every app.
 - Never commit to `main`; work on a branch and open a pull request. Conventional Commit titles.

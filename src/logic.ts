@@ -11,8 +11,9 @@
  * Statuses: new (grouped, nothing sent: no GitHub token, the send failed, or the workflow said the day's cap was
  * reached) > dispatched (GitHub has it) > pr_open (a pull request waits for review) or issue_open (Claude could not
  * reproduce or fix it; an issue says what it found) > fixed (the pull request merged) or ignored (a person decided to
- * leave it; also every error seen on a developer's own machine, which is never sent). A fixed fingerprint that comes
- * back is sent again.
+ * leave it, or the check found that nothing needs to change; also every error seen on a developer's own machine,
+ * which is never sent). A fixed fingerprint that comes back is sent again, and so is an ignored one, whoever
+ * ignored it: it goes back to new with a note. Only an error from a developer's own machine stays ignored.
  */
 
 export const TRIAGE_STATUSES = ['new', 'dispatched', 'pr_open', 'issue_open', 'fixed', 'ignored'] as const;
@@ -284,13 +285,13 @@ export interface PlanItem {
 
 /**
  * Whether a fingerprint goes to GitHub this run: a fingerprint never seen; one left `new` whose last send is older
- * than a day (or never happened); one marked fixed that came back. Never a local one, never one GitHub already has
- * (dispatched, pr_open, issue_open) and never one a person set to ignored. At most TRIAGE_DISPATCH_CAP per run.
+ * than a day (or never happened); one marked fixed or ignored that came back. Never a local one and never one
+ * GitHub already has (dispatched, pr_open, issue_open). At most TRIAGE_DISPATCH_CAP per run.
  */
 export function shouldSend(existing: TriageRow | undefined, group: TriageGroup, now: Date): boolean {
   if (group.local) return false;
   if (!existing) return true;
-  if (existing.status === 'fixed') return true;
+  if (existing.status === 'fixed' || existing.status === 'ignored') return true;
   if (existing.status === 'new') {
     if (!existing.dispatched_at) return true;
     return now.getTime() - new Date(existing.dispatched_at).getTime() >= TRIAGE_RETRY_MS;
@@ -305,7 +306,9 @@ export function planRun(groups: TriageGroup[], existing: Map<string, TriageRow>,
     const before = existing.get(group.fingerprint);
     const send = shouldSend(before, group, now) && sends < TRIAGE_DISPATCH_CAP;
     if (send) sends++;
-    const status: TriageStatus = group.local ? (before?.status ?? 'ignored') : before && before.status !== 'fixed' ? before.status : 'new';
+    // An ignored fingerprint that happens again starts over like a fixed one, unless it is a developer's own machine.
+    const unignored = !group.local && before?.status === 'ignored';
+    const status: TriageStatus = group.local ? (before?.status ?? 'ignored') : before && before.status !== 'fixed' && !unignored ? before.status : 'new';
     const row: TriageRow = {
       fingerprint: group.fingerprint,
       kind: group.kind,
@@ -317,8 +320,8 @@ export function planRun(groups: TriageGroup[], existing: Map<string, TriageRow>,
       count: (before?.count ?? 0) + group.rows.length,
       status,
       pr_url: before?.pr_url ?? null,
-      issue_url: before?.status === 'fixed' ? null : (before?.issue_url ?? null),
-      note: before?.status === 'fixed' ? 'Came back after the fix.' : (before?.note ?? null),
+      issue_url: before?.status === 'fixed' || unignored ? null : (before?.issue_url ?? null),
+      note: before?.status === 'fixed' ? 'Came back after the fix.' : unignored ? 'Came back after it was ignored.' : (before?.note ?? null),
       sample_error_id: group.sample.id,
       dispatched_at: before?.dispatched_at ?? null,
       updated_at: nowIso,

@@ -255,11 +255,60 @@ describe('the plan', () => {
     ).toBe(false);
   });
 
-  it('only counts what GitHub already has, what a person ignored, and what came from a developer machine', () => {
-    for (const status of ['dispatched', 'pr_open', 'issue_open', 'ignored'] as const)
+  it('only counts what GitHub already has and what came from a developer machine', () => {
+    for (const status of ['dispatched', 'pr_open', 'issue_open'] as const)
       expect(shouldSend(existingRow({ status }), group, NOW)).toBe(false);
     const [local] = groupByFingerprint([row({ page: 'http://localhost:5177/projects/1' })]);
     expect(shouldSend(undefined, local, NOW)).toBe(false);
+    // A developer machine is never sent, whatever the row says: ignored and fixed included.
+    for (const status of ['ignored', 'fixed'] as const)
+      expect(shouldSend(existingRow({ status }), local, NOW)).toBe(false);
+  });
+
+  it('an ignored one that happens again goes back to new with a note and is sent, like a fixed one', () => {
+    // Whoever ignored it: a person, or the check saying nothing needs to change (its note is the reason).
+    for (const note of [null, 'The person was offline when they saved.']) {
+      const ignored = existingRow({
+        fingerprint: group.fingerprint,
+        status: 'ignored',
+        pr_url: 'https://github.com/Example-Org/example-app/pull/1',
+        issue_url: 'https://github.com/Example-Org/example-app/issues/2',
+        note,
+      });
+      expect(shouldSend(ignored, group, NOW)).toBe(true);
+      const [again] = planRun([group], new Map([[group.fingerprint, ignored]]), NOW);
+      expect(again.send).toBe(true);
+      expect(again.row).toMatchObject({
+        status: 'new',
+        pr_url: ignored.pr_url,
+        issue_url: null,
+        note: 'Came back after it was ignored.',
+        count: 4,
+        first_seen: ignored.first_seen,
+      });
+    }
+    // Past the cap it still goes back to new with the note, and waits for a later run like any new one.
+    const many = groupByFingerprint(
+      Array.from({ length: TRIAGE_DISPATCH_CAP + 1 }, (_, i) =>
+        row({ message: `Trouble ${String.fromCharCode(65 + i)} happened.` }),
+      ),
+    );
+    const last = many[many.length - 1];
+    const plan = planRun(many, new Map([[last.fingerprint, existingRow({ fingerprint: last.fingerprint, status: 'ignored' })]]), NOW);
+    expect(plan[plan.length - 1]).toMatchObject({ send: false, row: { status: 'new', note: 'Came back after it was ignored.' } });
+  });
+
+  it('an ignored one from a developer machine stays ignored: its links and its note are kept and it is not sent', () => {
+    const [local] = groupByFingerprint([row({ page: 'http://localhost:5177/projects/1' })]);
+    const ignored = existingRow({
+      fingerprint: local.fingerprint,
+      status: 'ignored',
+      issue_url: 'https://github.com/Example-Org/example-app/issues/2',
+      note: 'Left as it is.',
+    });
+    const [item] = planRun([local], new Map([[local.fingerprint, ignored]]), NOW);
+    expect(item.send).toBe(false);
+    expect(item.row).toMatchObject({ status: 'ignored', issue_url: ignored.issue_url, note: 'Left as it is.', count: 4 });
   });
 
   it('adds to the count and keeps the links; a fixed one starts again with a note; at most the cap is sent per run', () => {
@@ -440,6 +489,28 @@ describe('the run', () => {
     expect(deps.dispatch).not.toHaveBeenCalled();
     expect(triage[0].status).toBe('ignored');
   });
+
+  it('an ignored group with no new errors is untouched; with a new error it is sent again and reads dispatched', async () => {
+    const ignored = existingRow({ status: 'ignored', note: 'The person was offline when they saved.' });
+    const quiet = memoryStore([], [{ ...ignored }]);
+    const quietDeps = depsOf(quiet.store);
+    expect(await runTriage(quietDeps)).toMatchObject({ read: 0, groups: 0, sent: [] });
+    expect(quiet.triage).toEqual([ignored]);
+    expect(quietDeps.dispatch).not.toHaveBeenCalled();
+
+    const error = row();
+    const fingerprint = fingerprintOf(error).fingerprint;
+    const back = memoryStore([error], [{ ...ignored, fingerprint }]);
+    const backDeps = depsOf(back.store);
+    expect((await runTriage(backDeps)).sent).toEqual([fingerprint]);
+    expect(backDeps.dispatch).toHaveBeenCalledTimes(1);
+    expect(back.triage[0]).toMatchObject({ status: 'dispatched', count: 4, dispatched_at: NOW.toISOString() });
+
+    // With no GitHub token it is not sent, and the row says why it is new again.
+    const held = memoryStore([row()], [{ ...ignored, fingerprint }]);
+    await runTriage(depsOf(held.store, { dispatch: null }));
+    expect(held.triage[0]).toMatchObject({ status: 'new', note: 'Came back after it was ignored.' });
+  });
 });
 
 describe('the callback', () => {
@@ -512,6 +583,22 @@ describe('the callback', () => {
     );
     expect(result).toEqual({ status: 200, body: { ok: true, fingerprint: 'deadbeef', status: 'pr_open' } });
     expect(triage[0]).toMatchObject({ status: 'pr_open', pr_url: PR, note: 'The null check.' });
+    expect(triage[0]).not.toHaveProperty('summary');
+  });
+
+  it('takes "nothing to do" (workflow v1.3.0 on): ignored with a note and no links, with or without the summary', async () => {
+    const body = { fingerprint: 'deadbeef', status: 'ignored', note: 'The person was offline when they saved.' };
+    const read = { fingerprint: 'deadbeef', status: 'ignored', prUrl: null, issueUrl: null, note: body.note };
+    expect(readResult(body)).toEqual(read);
+    expect(readResult({ ...body, summary: 'The save failed because the connection dropped. Nothing needs to change.' })).toEqual(read);
+    // The row takes the status and the reason; a link an earlier run left stays where it was.
+    const { store, triage } = memoryStore([], [existingRow({ status: 'issue_open', issue_url: ISSUE, note: 'Needs a person.' })]);
+    const result = await handle(
+      { method: 'POST', path: 'result', body: { ...body, summary: 'Nothing needs to change.' }, isService: false, secretHeader: 'shared-secret' },
+      depsOf(store),
+    );
+    expect(result).toEqual({ status: 200, body: { ok: true, fingerprint: 'deadbeef', status: 'ignored' } });
+    expect(triage[0]).toMatchObject({ status: 'ignored', note: body.note, issue_url: ISSUE, pr_url: null });
     expect(triage[0]).not.toHaveProperty('summary');
   });
 

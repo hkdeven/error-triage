@@ -13,7 +13,9 @@
  * reproduce or fix it; an issue says what it found) > fixed (the pull request merged) or ignored (a person decided to
  * leave it, or the check found that nothing needs to change; also every error seen on a developer's own machine,
  * which is never sent). A fixed fingerprint that comes back is sent again, and so is an ignored one, whoever
- * ignored it: it goes back to new with a note. Only an error from a developer's own machine stays ignored.
+ * ignored it: it goes back to new with a note. "Comes back" means an error logged after the row was closed
+ * (cameBack); errors logged before that and only grouped later are counted and leave it closed. An error from a
+ * developer's own machine never reopens anything.
  */
 
 export const TRIAGE_STATUSES = ['new', 'dispatched', 'pr_open', 'issue_open', 'fixed', 'ignored'] as const;
@@ -284,14 +286,24 @@ export interface PlanItem {
 }
 
 /**
+ * Whether a closed row (fixed or ignored) came back: the group holds at least one error logged after the row was
+ * closed. The time it was closed is the row's updated_at, which the callback and a person's own close set and a run
+ * leaves alone for as long as the row stays closed (planRun). A time that is missing or cannot be read counts as
+ * came back, which is what every closed row did before this check.
+ */
+export function cameBack(existing: Pick<TriageRow, 'updated_at'>, group: Pick<TriageGroup, 'lastSeen'>): boolean {
+  return !(Date.parse(group.lastSeen) <= Date.parse(existing.updated_at));
+}
+
+/**
  * Whether a fingerprint goes to GitHub this run: a fingerprint never seen; one left `new` whose last send is older
- * than a day (or never happened); one marked fixed or ignored that came back. Never a local one and never one
- * GitHub already has (dispatched, pr_open, issue_open). At most TRIAGE_DISPATCH_CAP per run.
+ * than a day (or never happened); one marked fixed or ignored that came back (cameBack). Never a local one and
+ * never one GitHub already has (dispatched, pr_open, issue_open). At most TRIAGE_DISPATCH_CAP per run.
  */
 export function shouldSend(existing: TriageRow | undefined, group: TriageGroup, now: Date): boolean {
   if (group.local) return false;
   if (!existing) return true;
-  if (existing.status === 'fixed' || existing.status === 'ignored') return true;
+  if (existing.status === 'fixed' || existing.status === 'ignored') return cameBack(existing, group);
   if (existing.status === 'new') {
     if (!existing.dispatched_at) return true;
     return now.getTime() - new Date(existing.dispatched_at).getTime() >= TRIAGE_RETRY_MS;
@@ -306,9 +318,11 @@ export function planRun(groups: TriageGroup[], existing: Map<string, TriageRow>,
     const before = existing.get(group.fingerprint);
     const send = shouldSend(before, group, now) && sends < TRIAGE_DISPATCH_CAP;
     if (send) sends++;
-    // An ignored fingerprint that happens again starts over like a fixed one, unless it is a developer's own machine.
-    const unignored = !group.local && before?.status === 'ignored';
-    const status: TriageStatus = group.local ? (before?.status ?? 'ignored') : before && before.status !== 'fixed' && !unignored ? before.status : 'new';
+    // A closed row (fixed or ignored) starts over only on an error logged after it was closed, and never on one from
+    // a developer's own machine. Until then it stays closed, and keeps the time it was closed.
+    const closed = before?.status === 'fixed' || before?.status === 'ignored';
+    const back = !!before && closed && !group.local && cameBack(before, group);
+    const status: TriageStatus = group.local ? (before?.status ?? 'ignored') : before && !back ? before.status : 'new';
     const row: TriageRow = {
       fingerprint: group.fingerprint,
       kind: group.kind,
@@ -320,11 +334,12 @@ export function planRun(groups: TriageGroup[], existing: Map<string, TriageRow>,
       count: (before?.count ?? 0) + group.rows.length,
       status,
       pr_url: before?.pr_url ?? null,
-      issue_url: before?.status === 'fixed' || unignored ? null : (before?.issue_url ?? null),
-      note: before?.status === 'fixed' ? 'Came back after the fix.' : unignored ? 'Came back after it was ignored.' : (before?.note ?? null),
+      // A fixed one that came back drops its issue link; an ignored one keeps it, because its issue was never closed.
+      issue_url: back && before?.status === 'fixed' ? null : (before?.issue_url ?? null),
+      note: !back ? (before?.note ?? null) : before?.status === 'fixed' ? 'Came back after the fix.' : 'Came back after it was ignored.',
       sample_error_id: group.sample.id,
       dispatched_at: before?.dispatched_at ?? null,
-      updated_at: nowIso,
+      updated_at: before && closed && !back ? before.updated_at : nowIso,
     };
     return { group, row, send };
   });

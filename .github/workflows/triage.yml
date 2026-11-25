@@ -381,16 +381,21 @@ jobs:
 
       # Nothing to do (since v1.3.0): no pull request and no new issue. When an earlier run left an issue open for
       # the group, the reason is added to it as a comment and the issue stays open: nothing here closes an issue
-      # or a pull request. A lookup or a comment that fails is a warning, and the function is still told.
+      # or a pull request. A lookup or a comment that fails is a warning, and the function is still told. The open
+      # issue's address is this step's url output, comment or no comment, so the function keeps the link to it.
       - name: Say nothing needs to change on the open issue
         if: steps.cap.outputs.capped == 'false' && steps.outcome.outputs.outcome == 'nothing'
+        id: nothing
         env:
           GH_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN || github.token }}
         run: |
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --label auto-triage --state open --search "$FINGERPRINT in:title" --json url --jq '.[0].url // empty')" || { echo "::warning::The open issues could not be read; no comment was left."; exit 0; }
           if [ -z "$existing" ]; then
             echo "No issue is open for $FINGERPRINT; nothing was opened."
-          elif gh issue comment "$existing" --body-file .triage/nothing-body.md; then
+            exit 0
+          fi
+          echo "url=$existing" >> "$GITHUB_OUTPUT"
+          if gh issue comment "$existing" --body-file .triage/nothing-body.md; then
             echo "The reason was added to $existing, which stays open."
           else
             echo "::warning::The reason could not be added to $existing."
@@ -400,15 +405,18 @@ jobs:
       # pull request or an issue also carries summary, Claude's plain summary, when Claude wrote one; without one
       # the field is not in the body at all (never empty, never a stand-in), and a result that opens nothing
       # because the run did not happen (no sign-in, a refusal, a run that did not finish) never has it. Since
-      # v1.3.0 "nothing to do" is status ignored with the reason as the note, no link, and the summary on the same
-      # terms. Claude's words reach the shell as values (SUMMARY, PLAIN_SUMMARY) and jq as arguments, never as part
-      # of the script.
+      # v1.3.0 "nothing to do" is status ignored with the reason as the note and the summary on the same terms. It
+      # never has a pr_url. It has issue_url only when an earlier run left an issue open for the group (the step
+      # above found it), and only when that address is an issue of this repository; anything else is left out, so
+      # the function never refuses the result over it. Claude's words reach the shell as values (SUMMARY,
+      # PLAIN_SUMMARY) and jq as arguments, never as part of the script.
       - name: Tell the function
         if: always() && steps.cap.outputs.capped == 'false'
         env:
           TRIAGE_CALLBACK_SECRET: ${{ secrets.TRIAGE_CALLBACK_SECRET }}
           PR_URL: ${{ steps.pr.outputs.url }}
           ISSUE_URL: ${{ steps.issue.outputs.url }}
+          OPEN_ISSUE_URL: ${{ steps.nothing.outputs.url }}
           OUTCOME: ${{ steps.outcome.outputs.outcome }}
           SUMMARY: ${{ steps.outcome.outputs.summary }}
           PLAIN_SUMMARY: ${{ steps.outcome.outputs.plain_summary }}
@@ -425,7 +433,7 @@ jobs:
           elif [ -n "$ISSUE_URL" ]; then
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$ISSUE_URL" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" '{fingerprint:$fp,status:"issue_open",issue_url:$url,note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
           elif [ "$OUTCOME" = "nothing" ] && [ -n "$SUMMARY" ]; then
-            body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" '{fingerprint:$fp,status:"ignored",note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
+            body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" --arg open "${OPEN_ISSUE_URL:-}" --arg issues "https://github.com/$GITHUB_REPOSITORY/issues/" '{fingerprint:$fp,status:"ignored"} + (if ($open | startswith($issues)) and ($open | ltrimstr($issues) | test("\\A[0-9]+\\z")) then {issue_url:$open} else {} end) + {note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
           else
             run_url="https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "The triage run did not finish: $run_url" '{fingerprint:$fp,status:"new",note:$note}')"

@@ -343,7 +343,7 @@ When a run ends, the workflow posts one JSON body to the app's result address, w
 | `fingerprint` | yes | The eight hex characters naming the group |
 | `status` | yes | `pr_open`, `issue_open`, `ignored` when Claude showed that nothing needs to change (since v1.3.0), or `new` when the run did not happen (the daily cap, no AI sign-in, a refused sign-in, a run that did not finish) |
 | `pr_url` | with `pr_open` only | The pull request |
-| `issue_url` | with `issue_open` only | The issue |
+| `issue_url` | with `issue_open`; with `ignored` only when an issue is open for the group | The issue. With `ignored` it is the issue an earlier run left open, which the workflow commented on and did not close |
 | `note` | yes | One sentence for the people who look after the app: for a pull request or an issue made from the cause and the fix and at most 300 characters, for `ignored` Claude's reason in plain English and at most 300 characters, for `new` the reason the run did not happen |
 | `summary` | no | Since v1.2.0. Claude's plain summary for a reader with no technical background: one or two sentences saying what went wrong and what was found or proposed. A string of 1 to 400 characters, on one line |
 
@@ -367,12 +367,13 @@ The rules for nothing to do:
 - `scripts/triage-outcome.mjs` takes it only with a reason and with no change left in the tree. Without either it
   is an issue, as before, and the issue says which was missing.
 - The workflow then opens no pull request and no issue. The body has `status: "ignored"`, the reason as `note`
-  (one line, at most 300 characters) and `summary` on the same terms as the others. It has no `pr_url` and no
-  `issue_url`.
+  (one line, at most 300 characters) and `summary` on the same terms as the others. It never has a `pr_url`.
 - When an earlier run left an issue open for the group, the workflow adds the reason to it as a comment and leaves
-  it open. Nothing in the workflow closes an issue or a pull request.
-- `logic.ts` of every release takes this body: `readResult` has always taken `ignored` with a note and no links.
-  A link an earlier result stored stays on the row.
+  it open. Nothing in the workflow closes an issue or a pull request. The body then also has `issue_url`, that
+  issue's address, so the app keeps the link beside the error. With no issue open, or an address that is not an
+  issue of the app's repository, the field is not in the body.
+- `logic.ts` of every release takes this body: `readResult` has always taken `ignored` with a note, with or
+  without an issue link. A link an earlier result stored stays on the row.
 
 The rules for `summary`:
 
@@ -437,10 +438,23 @@ The rules for `guidance`:
 ## An ignored error that happens again
 
 Since v1.3.0 of `logic.ts`, an ignored error that happens again goes back to `new` by itself, the same way a fixed
-one does: the status is `new`, the stored issue link is cleared, the note is "Came back after it was ignored."
-(a fixed one keeps "Came back after the fix."), and it is sent to the triage again. It makes no difference who
-ignored it, a person or the triage's "nothing to do". An ignored group with no new errors is left as it is, and an
-error seen only on a developer's own machine stays ignored and is never sent.
+one does: the status is `new`, the note is "Came back after it was ignored." (a fixed one keeps "Came back after
+the fix."), and it is sent to the triage again. It makes no difference who ignored it, a person or the triage's
+"nothing to do". An ignored one keeps its issue link, because its issue was never closed; a fixed one drops it, as
+before.
+
+"Happens again" means an error logged after the row was closed, for an ignored row and a fixed row alike:
+
+- The time a row was closed is its `updated_at`. The callback sets it when it writes a result, and an app that
+  lets a person close a row must set it then too.
+- Errors logged before that time and only grouped afterwards (the run is every quarter hour) are added to the
+  count and to the last-seen time, and leave the row closed. While a row stays closed a run does not change its
+  `updated_at`, so the time it was closed is not lost.
+- One error logged after that time reopens it.
+- An `updated_at` that is missing or cannot be read as a time counts as "happens again", which is what every
+  closed row did before v1.3.0.
+- An ignored group with no new errors is left as it is. An error seen only on a developer's own machine reopens
+  nothing and is never sent.
 
 So an error the triage keeps answering with "nothing to do" is looked at again each time it comes back, within the
 daily cap and the five sends a run.
@@ -453,11 +467,14 @@ its copy keeps an ignored error ignored, and everything else here works with tha
 - v1.3.0: three things.
   - A third verdict, "nothing to do": when Claude shows that nothing needs to change, the workflow opens nothing
     and tells the function `status: "ignored"` with the reason as `note` and the plain `summary` (see "What the
-    function is told"). An issue an earlier run left open gets the reason as a comment and stays open.
+    function is told"). An issue an earlier run left open gets the reason as a comment and stays open, and its
+    address goes with the result as `issue_url`.
   - A note from a person: the payload may carry `guidance`, which reaches the prompt as a fenced hint (see "A note
     from a person"). A caller that sends none gets the prompt it got before.
-  - An ignored error that happens again goes back to `new` and is sent again (see "An ignored error that happens
-    again").
+  - An ignored error that happens again goes back to `new` and is sent again, keeping its issue link. For an
+    ignored row and a fixed row alike, "happens again" now means an error logged after the row was closed; errors
+    logged before that and grouped later are counted and no longer reopen it (see "An ignored error that happens
+    again"). An error from a developer's own machine no longer clears the issue link and the note of a fixed row.
 
   `src/logic.ts` changed for the third, so this release opens a pull request in every app in `targets.json` that
   replaces its copy; the app has that rule once it merges and deploys it. The first two need nothing from an app:

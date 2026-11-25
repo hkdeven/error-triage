@@ -384,14 +384,62 @@ const sayNothing = (listed, { listFails = false, commentFails = false } = {}) =>
     `#!/bin/bash\nprintf '%s\\n' "$*" >> "${calls}"\nif [ "$1 $2" = "issue list" ]; then ${listFails ? 'exit 1' : `printf '%s' "${listed}"`}; fi\nif [ "$1 $2" = "issue comment" ]; then ${commentFails ? 'exit 1' : 'exit 0'}; fi\n`,
   );
   chmodSync(join(dir, 'gh'), 0o755);
+  const out = join(dir, 'output');
+  writeFileSync(out, '');
   const r = bash(step('Say nothing needs to change on the open issue').run, {
     FINGERPRINT: 'a1b2c3d4',
     GITHUB_REPOSITORY: 'Some-Org/some-app',
     GH_TOKEN: 'test-token',
+    GITHUB_OUTPUT: out,
     PATH: `${dir}:${process.env.PATH}`,
   });
-  return { status: r.status, text: r.stdout, calls: readFileSync(calls, 'utf8').split('\n').filter(Boolean) };
+  return { status: r.status, text: r.stdout, calls: readFileSync(calls, 'utf8').split('\n').filter(Boolean), out: outputs(out) };
 };
+
+test('nothing to do: the open issue the step found is its url output, and the function gets it as issue_url with ignored', () => {
+  assert.equal(step('Tell the function').env.OPEN_ISSUE_URL, '${{ steps.nothing.outputs.url }}');
+  assert.ok(SHARED.includes('      - name: Say nothing needs to change on the open issue\n        if: steps.cap.outputs.capped == \'false\' && steps.outcome.outputs.outcome == \'nothing\'\n        id: nothing\n'));
+  // Found and commented, found and the comment failed (the issue is still open): the link either way.
+  assert.deepEqual(sayNothing(ISSUE).out, { url: ISSUE });
+  assert.deepEqual(sayNothing(ISSUE, { commentFails: true }).out, { url: ISSUE });
+  // None open, or the lookup failed: no output, so no link.
+  assert.deepEqual(sayNothing('').out, {});
+  assert.deepEqual(sayNothing('', { listFails: true }).out, {});
+  // From the step to the body.
+  const found = sayNothing(ISSUE).out.url;
+  assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, PLAIN_SUMMARY: PLAIN, OPEN_ISSUE_URL: found }), {
+    fingerprint: 'a1b2c3d4',
+    status: 'ignored',
+    issue_url: ISSUE,
+    note: REASON,
+    summary: PLAIN,
+  });
+  assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, OPEN_ISSUE_URL: found }), { fingerprint: 'a1b2c3d4', status: 'ignored', issue_url: ISSUE, note: REASON });
+  // Never a pr_url with ignored, whatever else is set.
+  for (const env of [{ OPEN_ISSUE_URL: found }, { OPEN_ISSUE_URL: PR }, {}])
+    assert.equal('pr_url' in tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, ...env }), false);
+});
+
+test('nothing to do: an address that is not an issue of this repository is left out, so the function never refuses the result', () => {
+  const plain = { fingerprint: 'a1b2c3d4', status: 'ignored', note: REASON };
+  for (const bad of [
+    '',
+    PR,
+    'https://github.com/Other-Org/some-app/issues/7',
+    'https://github.com/Some-Org/some-app-two/issues/7',
+    'https://github.com/Some-Org/some-app/issues/7/extra',
+    'https://github.com/Some-Org/some-app/issues/7?x=1',
+    'https://github.com/Some-Org/some-app/issues/',
+    'https://github.com/Some-Org/some-app/issues/seven',
+    'https://example.test/https://github.com/Some-Org/some-app/issues/7',
+    'https://github.com/Some-Org/some-app/issues/7\nhttps://example.test',
+    'https://github.com/Some-Org/some-app/issues/7 "$(whoami)"',
+  ])
+    assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, OPEN_ISSUE_URL: bad }), plain, bad);
+  // It belongs to "nothing to do" only: the other results are as they were.
+  assert.deepEqual(tell({ AI_READY: 'true', PR_URL: PR, SUMMARY: 'The note.', OPEN_ISSUE_URL: ISSUE }), { fingerprint: 'a1b2c3d4', status: 'pr_open', pr_url: PR, note: 'The note.' });
+  assert.deepEqual(Object.keys(tell({ AI_READY: 'true', OPEN_ISSUE_URL: ISSUE })), ['fingerprint', 'status', 'note']);
+});
 
 test('nothing to do: an issue an earlier run left open gets the reason as a comment and stays open; with none, nothing is opened', () => {
   const withIssue = sayNothing(ISSUE);

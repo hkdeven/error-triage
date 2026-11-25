@@ -278,13 +278,15 @@ describe('the plan', () => {
       expect(shouldSend(ignored, group, NOW)).toBe(true);
       const [again] = planRun([group], new Map([[group.fingerprint, ignored]]), NOW);
       expect(again.send).toBe(true);
+      // Its issue was never closed, so the link stays; only a fixed one drops it.
       expect(again.row).toMatchObject({
         status: 'new',
         pr_url: ignored.pr_url,
-        issue_url: null,
+        issue_url: ignored.issue_url,
         note: 'Came back after it was ignored.',
         count: 4,
         first_seen: ignored.first_seen,
+        updated_at: NOW.toISOString(),
       });
     }
     // Past the cap it still goes back to new with the note, and waits for a later run like any new one.
@@ -296,6 +298,98 @@ describe('the plan', () => {
     const last = many[many.length - 1];
     const plan = planRun(many, new Map([[last.fingerprint, existingRow({ fingerprint: last.fingerprint, status: 'ignored' })]]), NOW);
     expect(plan[plan.length - 1]).toMatchObject({ send: false, row: { status: 'new', note: 'Came back after it was ignored.' } });
+  });
+
+  describe('a closed row comes back only on an error logged after it was closed', () => {
+    // Three errors of one group, logged at 14:01, 14:02 and 14:03 on Oct 29.
+    const at = (minute: string) => `2026-10-29T14:${minute}:00Z`;
+    const errors = ['01', '02', '03'].map((m) => row({ created_at: at(m) }));
+    const [g] = groupByFingerprint(errors);
+    const links = {
+      pr_url: 'https://github.com/Example-Org/example-app/pull/1',
+      issue_url: 'https://github.com/Example-Org/example-app/issues/2',
+    };
+    const closedRow = (status: 'fixed' | 'ignored', updated_at: string) =>
+      existingRow({ fingerprint: g.fingerprint, status, ...links, note: 'Closed by a person.', updated_at });
+
+    it('errors logged before the close, and only grouped now, are counted and leave an ignored row ignored and a fixed row fixed', () => {
+      for (const status of ['fixed', 'ignored'] as const) {
+        // Closed after the last of them, and closed at the very second of the last of them.
+        for (const closedAt of [at('05'), at('03')]) {
+          const before = closedRow(status, closedAt);
+          expect(shouldSend(before, g, NOW)).toBe(false);
+          const [item] = planRun([g], new Map([[g.fingerprint, before]]), NOW);
+          expect(item.send).toBe(false);
+          expect(item.row).toMatchObject({
+            status,
+            ...links,
+            note: 'Closed by a person.',
+            count: 6,
+            last_seen: at('03'),
+            sample_error_id: errors[2].id,
+            // The time it was closed is kept, so a later run still knows what is newer than the close.
+            updated_at: closedAt,
+          });
+        }
+      }
+    });
+
+    it('one error logged after the close reopens each: a fixed one drops its issue link, an ignored one keeps it', () => {
+      for (const [status, note, issue] of [
+        ['fixed', 'Came back after the fix.', null],
+        ['ignored', 'Came back after it was ignored.', links.issue_url],
+      ] as const) {
+        // Closed between the second error and the third.
+        const before = closedRow(status, '2026-10-29T14:02:30Z');
+        expect(shouldSend(before, g, NOW)).toBe(true);
+        const [item] = planRun([g], new Map([[g.fingerprint, before]]), NOW);
+        expect(item.send).toBe(true);
+        expect(item.row).toMatchObject({ status: 'new', pr_url: links.pr_url, issue_url: issue, note, count: 6, updated_at: NOW.toISOString() });
+      }
+    });
+
+    it('reads the two times as times, whatever way each is written', () => {
+      // The database writes an offset, the log a Z: the same moment is not "after".
+      expect(logic.cameBack({ updated_at: '2026-10-29T16:03:00+02:00' }, g)).toBe(false);
+      expect(logic.cameBack({ updated_at: '2026-10-29T14:03:00.000Z' }, g)).toBe(false);
+      expect(logic.cameBack({ updated_at: '2026-10-29T16:02:59.999+02:00' }, g)).toBe(true);
+    });
+
+    it('a close time that is missing or cannot be read falls back to what a closed row did before: it comes back', () => {
+      for (const status of ['fixed', 'ignored'] as const)
+        for (const bad of ['', 'not a time', null, undefined] as unknown as string[]) {
+          const before = closedRow(status, bad);
+          expect(shouldSend(before, g, NOW)).toBe(true);
+          const [item] = planRun([g], new Map([[g.fingerprint, before]]), NOW);
+          expect(item.row).toMatchObject({ status: 'new', updated_at: NOW.toISOString() });
+        }
+      // The same when the error's own time cannot be read.
+      expect(logic.cameBack({ updated_at: at('05') }, { lastSeen: 'not a time' })).toBe(true);
+    });
+
+    it('a row that stayed closed through older errors still reopens on the next newer one', async () => {
+      const before = closedRow('ignored', at('05'));
+      const { store, triage } = memoryStore(errors, [before]);
+      const deps = depsOf(store, { now: () => new Date(at('15')) });
+      expect(await runTriage(deps)).toMatchObject({ read: 3, sent: [], counted: [g.fingerprint] });
+      expect(triage[0]).toMatchObject({ status: 'ignored', count: 6, updated_at: at('05') });
+      // An error at 14:10 was logged after the close at 14:05, though before the run at 14:15 that counted the others.
+      const later = row({ created_at: at('10') });
+      const next = memoryStore([later], triage);
+      const nextDeps = depsOf(next.store, { now: () => new Date(at('30')) });
+      expect((await runTriage(nextDeps)).sent).toEqual([g.fingerprint]);
+      expect(triage[0]).toMatchObject({ status: 'dispatched', count: 7, issue_url: links.issue_url });
+    });
+
+    it('an error from a developer machine reopens nothing, on a fixed row as on an ignored one', () => {
+      const [local] = groupByFingerprint([row({ page: 'http://localhost:5177/projects/1', created_at: at('09') })]);
+      for (const status of ['fixed', 'ignored'] as const) {
+        const before = { ...closedRow(status, at('05')), fingerprint: local.fingerprint };
+        const [item] = planRun([local], new Map([[local.fingerprint, before]]), NOW);
+        expect(item.send).toBe(false);
+        expect(item.row).toMatchObject({ status, ...links, note: 'Closed by a person.', updated_at: at('05') });
+      }
+    });
   });
 
   it('an ignored one from a developer machine stays ignored: its links and its note are kept and it is not sent', () => {
@@ -600,6 +694,16 @@ describe('the callback', () => {
     expect(result).toEqual({ status: 200, body: { ok: true, fingerprint: 'deadbeef', status: 'ignored' } });
     expect(triage[0]).toMatchObject({ status: 'ignored', note: body.note, issue_url: ISSUE, pr_url: null });
     expect(triage[0]).not.toHaveProperty('summary');
+    // With the open issue the workflow commented on: the link is taken and written, as for issue_open.
+    expect(readResult({ ...body, issue_url: ISSUE })).toEqual({ ...read, issueUrl: ISSUE });
+    const cleared = memoryStore([], [existingRow({ status: 'dispatched', issue_url: null, note: 'Came back after it was ignored.' })]);
+    await handle(
+      { method: 'POST', path: 'result', body: { ...body, issue_url: ISSUE }, isService: false, secretHeader: 'shared-secret' },
+      depsOf(cleared.store),
+    );
+    expect(cleared.triage[0]).toMatchObject({ status: 'ignored', note: body.note, issue_url: ISSUE, pr_url: null, updated_at: NOW.toISOString() });
+    // A link to anything but the app's own repository is refused with ignored as with any status.
+    expect(() => readResult({ ...body, issue_url: 'https://github.com/x/y/issues/1' })).toThrow(/issue_url must be an issue/);
   });
 
   it('checks the shared secret in constant time, and refuses everything when the project has none', () => {

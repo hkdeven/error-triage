@@ -227,7 +227,10 @@ export function summaryOf(outcome, kind) {
  */
 export function plainSummaryOf(outcome) {
   const raw = outcome && typeof outcome.summary === 'string' ? outcome.summary : '';
-  const text = oneLine(raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '));
+  // Control characters, and half of a two-unit character with no other half, are read as a space.
+  const text = oneLine(
+    raw.replace(/[\u0000-\u001f\u007f-\u009f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, ' '),
+  );
   if (text.length <= PLAIN_SUMMARY_MAX) return text;
   let cut = text.slice(0, PLAIN_SUMMARY_MAX);
   // The limit fell inside a word: go back to the last whole one, unless that word is most of what is kept.

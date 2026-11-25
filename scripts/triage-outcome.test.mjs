@@ -217,6 +217,12 @@ test('plainSummaryOf: at most 400 characters, cut at the end of a word', () => {
   const pair = String.fromCodePoint(0x1d11e);
   const halved = plainSummaryOf({ summary: `${'x'.repeat(399)}${pair}${'x'.repeat(50)}` });
   assert.equal(halved, 'x'.repeat(399));
+  // Half a character that came in alone goes too, short or long, wherever it sits; a whole one stays.
+  assert.equal(plainSummaryOf({ summary: 'The save failed \ud83d' }), 'The save failed');
+  assert.equal(plainSummaryOf({ summary: 'The save\ude00 failed' }), 'The save failed');
+  assert.equal(plainSummaryOf({ summary: `The save failed ${pair}` }), `The save failed ${pair}`);
+  assert.equal(plainSummaryOf({ summary: `${'a'.repeat(399)}\ude00 more words` }), 'a'.repeat(399));
+  assert.equal(plainSummaryOf({ summary: `${'a'.repeat(398)}\ud83d${pair} more` }), 'a'.repeat(398));
   for (const long of [inside, after, 'x'.repeat(900), `${PLAIN} `.repeat(9)]) {
     const out = plainSummaryOf({ summary: long });
     assert.ok(out.length > 0 && out.length <= 400, String(out.length));

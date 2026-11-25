@@ -32,7 +32,7 @@ on:
         required: false
         default: ''
       payload:
-        description: The group as JSON (fingerprint, count, kind, route, message, first_seen, last_seen, sample), written to .triage/payload.json for Claude.
+        description: The group as JSON (fingerprint, count, kind, route, message, first_seen, last_seen, sample, and optionally guidance, a person's note about what an earlier run missed), written to .triage/payload.json for Claude.
         type: string
         required: true
       caller-workflow:
@@ -225,6 +225,12 @@ jobs:
         run: |
           mkdir -p .triage
           printf '%s' "$PAYLOAD" > .triage/payload.json
+          # A person's note (guidance, since v1.3.0) is capped here as the app caps it, at 2,000 characters. A
+          # payload with no note, or a note within the cap, stays byte for byte as it came.
+          if jq -e '(.guidance? | type) == "string" and (.guidance | length) > 2000' .triage/payload.json > /dev/null 2>&1; then
+            jq -c '.guidance |= .[0:2000]' .triage/payload.json > .triage/payload.capped.json
+            mv .triage/payload.capped.json .triage/payload.json
+          fi
           jq . .triage/payload.json
 
       # Bedrock when the three AWS secrets are set; else the Claude API when ANTHROPIC_API_KEY is; else none, and
@@ -254,11 +260,15 @@ jobs:
       # The prompt is the shared template with the app's config filled in; the allowed tools are the fixed list
       # plus one Bash rule per check the config allows. Both are written outside the checkout and outside .triage,
       # so neither the diff nor the uploaded folder changes. A config the renderer refuses stops the run here.
+      # The payload is read for one thing (since v1.3.0): guidance, a note a person at the app wrote about what an
+      # earlier run missed. With one, the prompt gains a section holding it, cleaned, capped and fenced so that
+      # it cannot end its own section; it is a hint and never changes the allowed tools or what the run may do.
+      # With none the prompt is the same as without the payload.
       - name: Render the prompt and the allowed tools
         if: steps.cap.outputs.capped == 'false' && steps.key.outputs.ready == 'true'
         run: |
           set -euo pipefail
-          node "$TRIAGE_SHARED/scripts/triage-render.mjs" prompt "$TRIAGE_CONFIG" "$TRIAGE_SHARED/prompt/PROMPT.template.md" "$BASE_BRANCH" > "$RUNNER_TEMP/triage-prompt.md"
+          node "$TRIAGE_SHARED/scripts/triage-render.mjs" prompt "$TRIAGE_CONFIG" "$TRIAGE_SHARED/prompt/PROMPT.template.md" "$BASE_BRANCH" .triage/payload.json > "$RUNNER_TEMP/triage-prompt.md"
           node "$TRIAGE_SHARED/scripts/triage-render.mjs" tools "$TRIAGE_CONFIG" > "$RUNNER_TEMP/triage-tools.txt"
           echo "Allowed tools: $(cat "$RUNNER_TEMP/triage-tools.txt")"
 

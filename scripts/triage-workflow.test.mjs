@@ -415,6 +415,43 @@ test('nothing to do: an issue an earlier run left open gets the reason as a comm
   assert.match(noComment.text, /^::warning::The reason could not be added/m);
 });
 
+// A note from a person (guidance, v1.3.0).
+test('guidance: the payload file is as it came without a note or with a short one, and a long note is capped at 2,000', () => {
+  /** Runs Write the payload for Claude; returns the file it left. */
+  const written = (payload) => {
+    const dir = tmp();
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step('Write the payload for Claude').run], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, PAYLOAD: payload },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return readFileSync(join(dir, '.triage/payload.json'), 'utf8');
+  };
+  const group = { fingerprint: 'a1b2c3d4', count: 2, sample: { page: 'https://example.test/jobs/1' } };
+  // Byte for byte, spacing included: nothing is rewritten unless a note is over the cap.
+  for (const payload of [group, { ...group, guidance: 'Look at the save.' }, { ...group, guidance: 'x'.repeat(2000) }, { ...group, guidance: 7 }, { ...group, guidance: null }]) {
+    const text = JSON.stringify(payload, null, 3);
+    assert.equal(written(text), text);
+  }
+  const capped = JSON.parse(written(JSON.stringify({ ...group, guidance: `${'x'.repeat(2000)}${'y'.repeat(900)}` })));
+  assert.deepEqual(capped, { ...group, guidance: 'x'.repeat(2000) });
+  // The note is a value: quotes, a dollar and a backtick arrive as written and run nothing.
+  const odd = 'It said "no" to $(whoami) and `id`; that\'s all \\ {"guidance":1}';
+  assert.equal(JSON.parse(written(JSON.stringify({ ...group, guidance: odd }))).guidance, odd);
+  assert.equal(JSON.parse(written(JSON.stringify({ ...group, guidance: `${odd}${'z'.repeat(3000)}` }))).guidance.length, 2000);
+});
+
+test('guidance: only the prompt reads the note; no other step of the workflow names it', () => {
+  const steps = SHARED.slice(SHARED.indexOf('    steps:')).split('\n').filter((l) => !/^\s*#/.test(l));
+  const naming = steps.filter((l) => /guidance/i.test(l));
+  // The two lines of the payload step that cap it; the renderer gets the whole payload file.
+  assert.equal(naming.length, 2, naming.join('\n'));
+  for (const l of naming) assert.match(l, /^\s+(if jq -e |jq -c )/);
+  // It is never an input, an env value or an expression, so it reaches no shell line and no gh or curl call.
+  assert.doesNotMatch(SHARED, /\$\{\{[^}]*guidance[^}]*\}\}|GUIDANCE/);
+});
+
 test('the workflow never closes or merges anything, for any outcome', () => {
   const live = SHARED.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
   assert.doesNotMatch(live, /gh (issue|pr) (close|delete|merge|lock|reopen|ready)\b/);

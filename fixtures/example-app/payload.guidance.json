@@ -1,0 +1,26 @@
+{
+  "fingerprint": "e6d061c3",
+  "count": 3,
+  "kind": "server",
+  "route": "/jobs/:id",
+  "message": "Something went wrong on the server. Try again, or report the problem.",
+  "first_seen": "2026-10-29T14:01:00Z",
+  "last_seen": "2026-10-29T14:40:00Z",
+  "sample": {
+    "error_id": "00000000-0000-0000-0000-000000000001",
+    "seen_at": "2026-10-29T14:40:00Z",
+    "page": "https://example-app.test/jobs/demo-north-yard",
+    "record_module": "Jobs",
+    "record_id": "demo-north-yard",
+    "action": "save",
+    "field": "Special_Requirements",
+    "http_status": 500,
+    "server_ref": "ab12cd34",
+    "build": "abc1234 (test)",
+    "raw": "Missing PLANNER_CLIENT_ID",
+    "browser": "Chrome 130 on macOS",
+    "viewport": "1440x900",
+    "console_errors": ["POST save-job 500"]
+  },
+  "guidance": "  The last run said this could not be reproduced. It only happens on sample jobs, the ones with no planner id.\r\n\r\nLook at the planner step in the save, not at the form.  \n\n\n\nIt started after the planner was added on Oct 20.\n"
+}

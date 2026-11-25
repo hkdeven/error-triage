@@ -84,6 +84,17 @@ Write two files (create the folder with `mkdir -p .triage` if it is not there):
 - `not_fixed`: you reproduced it but the correct fix is larger than one small change, or a decision is needed.
   Leave the failing test in place only if it is correct and skipped (`it.skip`) with a comment saying why; otherwise
   leave the working tree clean.
+- `nothing_to_do`: nothing in Example App needs to change for this error, and the payload and the code show it. For
+  example: the code on this branch already handles it and `build` in the payload is older than that change; the
+  person was offline or lost their connection; it was a one-off outside the app's control, such as a service it
+  calls being down for a moment; or the app did what it is meant to do and told the person so. The bar is high.
+  Name the evidence in `cause`, from the payload and from the code; a guess is not evidence, and finding no way to
+  make it fail is `not_reproduced`, not this. If you are not sure, or a person could fairly want a change (a
+  clearer message, a retry), choose `not_reproduced` or `not_fixed`, which open an issue for a person. Leave the
+  working tree clean, set `fix` and `test` to null, and add `"reason"`: one short sentence in plain English saying
+  why nothing needs to change, written like `summary`; people read it as it is. Without a `reason` an issue is
+  opened instead. The workflow then opens nothing; if an earlier run left an issue open for this group it adds
+  your reason there as a comment, and it never closes an issue or a pull request.
 
 `summary` is the first thing a person with no technical background reads about this error, so write it for them
 and write it for every outcome, fixed or not: one or two sentences in plain English saying what went wrong and

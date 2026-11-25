@@ -14,7 +14,10 @@ name: Triage
 # function the group is still new and opens nothing, and the same when the provider refuses the sign-in or the
 # model), and opens a pull request into the base branch on triage/<fingerprint> with the smallest fix, its test
 # and a plain explanation (label auto-triage, never merged here), or an issue with what Claude found when it could
-# not reproduce or fix it (scripts/triage-outcome.mjs decides and writes the body). Then it tells the app's
+# not reproduce or fix it (scripts/triage-outcome.mjs decides and writes the body). Since v1.3.0 there is a third
+# end: when Claude shows that nothing needs to change, nothing is opened, the reason is added as a comment to an
+# issue an earlier run left open, and the function is told the group is ignored with the reason. This workflow
+# never closes an issue or a pull request and never merges. Then it tells the app's
 # function the outcome (POST to the result address with the callback secret in x-triage-secret).
 #
 # The token this runs with is the caller's: the caller grants contents, pull-requests and issues write and actions
@@ -307,8 +310,9 @@ jobs:
           set -euo pipefail
           node "$TRIAGE_SHARED/scripts/triage-access.mjs" .triage "$PROVIDER" "$TRIAGE_DOCS" | tee -a "$GITHUB_OUTPUT"
 
-      # Reads the payload, Claude's outcome and the diff; writes .triage/pr-body.md or .triage/issue-body.md and
-      # says which (outcome=pr | issue) with the title. The app's words in the body (docs, resultsPage) come from
+      # Reads the payload, Claude's outcome and the diff; writes .triage/pr-body.md, .triage/issue-body.md or
+      # .triage/nothing-body.md and says which (outcome=pr | issue | nothing) with the title. nothing is only for
+      # Claude's "nothing_to_do" with a reason and a clean tree. The app's words in the body (docs, resultsPage) come from
       # its triage config as the base branch has it, not as Claude may have left it in the working tree.
       # Two outputs with close names: summary is the sentence for the function's note; plain_summary is Claude's
       # own summary in plain words (summary in outcome.json), there only when Claude wrote one.
@@ -365,11 +369,30 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Issue: $url"
 
+      # Nothing to do (since v1.3.0): no pull request and no new issue. When an earlier run left an issue open for
+      # the group, the reason is added to it as a comment and the issue stays open: nothing here closes an issue
+      # or a pull request. A lookup or a comment that fails is a warning, and the function is still told.
+      - name: Say nothing needs to change on the open issue
+        if: steps.cap.outputs.capped == 'false' && steps.outcome.outputs.outcome == 'nothing'
+        env:
+          GH_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN || github.token }}
+        run: |
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --label auto-triage --state open --search "$FINGERPRINT in:title" --json url --jq '.[0].url // empty')" || { echo "::warning::The open issues could not be read; no comment was left."; exit 0; }
+          if [ -z "$existing" ]; then
+            echo "No issue is open for $FINGERPRINT; nothing was opened."
+          elif gh issue comment "$existing" --body-file .triage/nothing-body.md; then
+            echo "The reason was added to $existing, which stays open."
+          else
+            echo "::warning::The reason could not be added to $existing."
+          fi
+
       # The result as the function gets it: fingerprint, status, the link and the note, as always. Since v1.2.0 a
       # pull request or an issue also carries summary, Claude's plain summary, when Claude wrote one; without one
       # the field is not in the body at all (never empty, never a stand-in), and a result that opens nothing
-      # (no sign-in, a refusal, a run that did not finish) never has it. It reaches the shell as a value
-      # (PLAIN_SUMMARY) and jq as an argument, never as part of the script.
+      # because the run did not happen (no sign-in, a refusal, a run that did not finish) never has it. Since
+      # v1.3.0 "nothing to do" is status ignored with the reason as the note, no link, and the summary on the same
+      # terms. Claude's words reach the shell as values (SUMMARY, PLAIN_SUMMARY) and jq as arguments, never as part
+      # of the script.
       - name: Tell the function
         if: always() && steps.cap.outputs.capped == 'false'
         env:
@@ -391,6 +414,8 @@ jobs:
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$PR_URL" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" '{fingerprint:$fp,status:"pr_open",pr_url:$url,note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
           elif [ -n "$ISSUE_URL" ]; then
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$ISSUE_URL" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" '{fingerprint:$fp,status:"issue_open",issue_url:$url,note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
+          elif [ "$OUTCOME" = "nothing" ] && [ -n "$SUMMARY" ]; then
+            body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" '{fingerprint:$fp,status:"ignored",note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
           else
             run_url="https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "The triage run did not finish: $run_url" '{fingerprint:$fp,status:"new",note:$note}')"

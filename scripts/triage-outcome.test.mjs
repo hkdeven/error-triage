@@ -409,6 +409,102 @@ test('the command line as the workflow runs it: the script by its path, the fold
   );
 });
 
+// Nothing to do (v1.3.0): Claude shows that no change is needed, with a reason, and leaves the tree as it was.
+const REASON = 'The person was offline when they saved, and the page told them to try again.';
+const nothing = {
+  outcome: 'nothing_to_do',
+  title: 'Saving a job while offline shows the right message',
+  summary: 'A save did not go through because the connection dropped. The page said so, and nothing needs to change.',
+  reason: REASON,
+  cause: 'The sample has no HTTP status and the console shows the request never left the browser.',
+  fix: null,
+  test: null,
+  checks: [],
+  not_run: [],
+  files: [],
+};
+
+test('decide: nothing only for nothing_to_do with a reason and a clean tree; anything short of that is an issue', () => {
+  assert.equal(decide(nothing, ''), 'nothing');
+  assert.equal(decide(nothing, ' \n'), 'nothing');
+  assert.equal(decide(nothing, DIFF), 'issue', 'a change left in the tree is for a person to look at');
+  for (const reason of [undefined, null, '', '  \n', 7, ['offline']])
+    assert.equal(decide({ ...nothing, reason }, ''), 'issue', `reason ${JSON.stringify(reason)}`);
+  // No other outcome reaches it, with or without a reason, and a different spelling is not the verdict.
+  for (const outcome of ['fixed', 'not_reproduced', 'not_fixed', 'ignored', 'nothing', 'Nothing_to_do', undefined])
+    assert.equal(decide({ ...nothing, outcome }, ''), 'issue', String(outcome));
+});
+
+test('summaryOf: for nothing to do the note is the reason as written, on one line, at most 300 characters', () => {
+  assert.equal(summaryOf(nothing, 'nothing'), REASON);
+  assert.equal(summaryOf({ ...nothing, reason: `  The person\nwas offline.\t ` }, 'nothing'), 'The person was offline.');
+  assert.equal(summaryOf({ ...nothing, reason: 'x'.repeat(900) }, 'nothing').length, 300);
+  // When the bar was not met it is an issue, and the note says a person is needed, as for any issue.
+  assert.equal(summaryOf(nothing, 'issue'), `Needs a person. ${nothing.cause}`);
+});
+
+test('buildBody: nothing to do says what was found, that nothing was opened and that the triage closes nothing', () => {
+  const args = { payload, explanation: '## What people saw\n\nA save did not go through.', claude: null, exitText: 'claude exit 0', app: EXAMPLE };
+  const body = buildBody({ ...args, outcome: nothing, diffStat: '', kind: 'nothing' });
+  assert.ok(
+    body.startsWith(
+      'Left by the Error triage workflow from the error log (docs/error-triage.md). Claude looked at this error again and found that nothing needs to change; the reason is below. The triage closes nothing: a person decides whether to close this.\n\n',
+    ),
+  );
+  assert.match(body, /## What people saw/);
+  assert.ok(body.includes(`- Why nothing needs to change: ${REASON}`));
+  assert.match(body, /- Cause: The sample has no HTTP status/);
+  assert.match(body, /## Diagnostics/);
+  assert.ok(body.endsWith('---\nError triage workflow; Claude Code exit 0. This run opened no pull request and no issue.'));
+  assert.doesNotMatch(body, /triage\/e6d061c3|## Files/);
+  // Short of the bar it is an issue that says which part was missing.
+  assert.match(buildBody({ ...args, outcome: nothing, diffStat: DIFF, kind: 'issue' }), /Claude said nothing needs to change, but left a change in the tree, so this is an issue for a person to check\./);
+  assert.match(buildBody({ ...args, outcome: { ...nothing, reason: '' }, diffStat: '', kind: 'issue' }), /Claude said nothing needs to change, but gave no reason, so this is an issue for a person to check\./);
+  // The reason is a fact of this verdict only.
+  assert.doesNotMatch(buildBody({ ...args, outcome: { ...fixed, reason: REASON }, diffStat: DIFF, kind: 'pr' }), /Why nothing needs to change/);
+});
+
+test('run: nothing to do writes nothing-body.md only, and answers outcome=nothing with the reason and the plain summary', () => {
+  const folder = (outcome, diff = '') => {
+    const dir = mkdtempSync(join(tmpdir(), 'triage-'));
+    writeFileSync(join(dir, 'payload.json'), JSON.stringify(payload));
+    writeFileSync(join(dir, 'outcome.json'), JSON.stringify(outcome));
+    writeFileSync(join(dir, 'diff-stat.txt'), diff);
+    return dir;
+  };
+  const dir = folder(nothing);
+  assert.deepEqual(run(dir, EXAMPLE), {
+    outcome: 'nothing',
+    title: `${nothing.title} (e6d061c3)`,
+    summary: REASON,
+    plain_summary: nothing.summary,
+  });
+  assert.equal(existsSync(join(dir, 'nothing-body.md')), true);
+  assert.equal(existsSync(join(dir, 'issue-body.md')), false);
+  assert.equal(existsSync(join(dir, 'pr-body.md')), false);
+  // No plain summary: no fourth output, as for the other two.
+  assert.equal('plain_summary' in run(folder({ ...nothing, summary: ' ' }), EXAMPLE), false);
+  // Short of the bar: an issue as today, and no nothing-body.md.
+  for (const [outcome, diff] of [[nothing, DIFF], [{ ...nothing, reason: null }, '']]) {
+    const short = folder(outcome, diff);
+    assert.equal(run(short, EXAMPLE).outcome, 'issue');
+    assert.equal(existsSync(join(short, 'issue-body.md')), true);
+    assert.equal(existsSync(join(short, 'nothing-body.md')), false);
+  }
+  // The command line: the same lines as the others, each on one line.
+  const cli = spawnSync('node', [SCRIPT, folder({ ...nothing, reason: 'The person\nwas offline.' }), EXAMPLE_CONFIG], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /^outcome=nothing\ntitle=.+\nsummary=The person was offline\.\nplain_summary=.+\n$/);
+});
+
+test('the outcomes before v1.3.0 are decided and written as before', () => {
+  assert.equal(decide(fixed, DIFF), 'pr');
+  assert.equal(decide({ ...fixed, reason: REASON }, DIFF), 'pr', 'a reason on another outcome changes nothing');
+  assert.equal(decide({ outcome: 'not_reproduced', reason: REASON }, ''), 'issue');
+  const args = { payload, explanation: 'x', diffStat: DIFF, claude: null, exitText: '', kind: 'pr', app: EXAMPLE };
+  assert.equal(buildBody({ ...args, outcome: { ...fixed, reason: REASON } }), buildBody({ ...args, outcome: fixed }));
+});
+
 test('run: a folder with only the payload becomes an issue with a fallback title', () => {
   const dir = mkdtempSync(join(tmpdir(), 'triage-'));
   writeFileSync(join(dir, 'payload.json'), JSON.stringify(payload));

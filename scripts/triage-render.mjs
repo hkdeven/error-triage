@@ -61,16 +61,18 @@ export function valuesOf(config, baseBranch) {
 
 /** The most characters of a person's note that reach the prompt. The app caps it at the same number first. */
 export const GUIDANCE_MAX = 2000;
-/** The lines around a fenced note. Neither can come from the note: every line of the note begins with "> ". */
-export const GUIDANCE_START = '----- The note from a person starts here. Every line of it begins with "> ". -----';
+/** The lines around a fenced note. Neither can come from the note: every line of the note begins with ">". */
+export const GUIDANCE_START = '----- The note from a person starts here. Every line of it begins with ">". -----';
 export const GUIDANCE_END = '----- The note from a person ends here. -----';
 
 /**
  * The note a person wrote (`guidance`, a top-level string of the dispatch payload) as the prompt may carry it, or ''
  * when there is none: not a string, empty, or only white space. It is someone's free text, so it is cleaned before
  * it goes anywhere near the prompt: every kind of line break is one plain line break, every other control
- * character, every character that reorders text on screen and every half of a two-unit character is a space, lines
- * lose their trailing spaces, three or more line breaks are two, and at most GUIDANCE_MAX characters are kept.
+ * character, every character that reorders text on screen or cannot be seen (the joiners some scripts and emoji
+ * need are left) and every half of a two-unit character is a space, lines lose their trailing spaces, three or more
+ * line breaks are two, and at most GUIDANCE_MAX characters are kept. This is the copy in the prompt; the payload
+ * file Claude reads holds the note as it was sent, capped by the workflow.
  */
 export function guidanceOf(payload) {
   const raw =
@@ -81,7 +83,11 @@ export function guidanceOf(payload) {
       /[\u0000-\u0009\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
       ' ',
     )
-    .replace(/[^\S\n]+$/gm, '')
+    // Characters nobody sees: the tag block, soft hyphens, zero-width spaces and the marks that set reading direction.
+    .replace(/[\u{E0000}-\u{E007F}\u{AD}\u{61C}\u{200B}\u{200E}\u{200F}\u{2060}-\u{2064}]/gu, ' ')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   // Counted in whole characters, so a character that takes two code units is never cut in half.

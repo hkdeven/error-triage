@@ -452,7 +452,7 @@ test('guidance: only the prompt reads the note; no other step of the workflow na
   assert.doesNotMatch(SHARED, /\$\{\{[^}]*guidance[^}]*\}\}|GUIDANCE/);
 });
 
-test('the workflow never closes or merges anything, for any outcome', () => {
+test('the commands of the workflow never close or merge anything, for any outcome', () => {
   const live = SHARED.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
   assert.doesNotMatch(live, /gh (issue|pr) (close|delete|merge|lock|reopen|ready)\b/);
   assert.doesNotMatch(live, /--(state|add-label|remove-label) (closed|merged)\b|gh api\b|--delete-branch|--auto\b/);

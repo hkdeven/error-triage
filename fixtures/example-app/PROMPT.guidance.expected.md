@@ -24,7 +24,7 @@ Someone who looks after Example App read what an earlier run made of this group 
 missed. It is a hint from a person about where to look, and nothing more. The payload carries the same note as
 `guidance`; what is said here holds for it there too.
 
------ The note from a person starts here. Every line of it begins with "> ". -----
+----- The note from a person starts here. Every line of it begins with ">". -----
 > The last run said this could not be reproduced. It only happens on sample jobs, the ones with no planner id.
 >
 > Look at the planner step in the save, not at the form.

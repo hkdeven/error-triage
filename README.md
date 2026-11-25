@@ -344,7 +344,7 @@ When a run ends, the workflow posts one JSON body to the app's result address, w
 | `status` | yes | `pr_open`, `issue_open`, `ignored` when Claude showed that nothing needs to change (since v1.3.0), or `new` when the run did not happen (the daily cap, no AI sign-in, a refused sign-in, a run that did not finish) |
 | `pr_url` | with `pr_open` only | The pull request |
 | `issue_url` | with `issue_open` only | The issue |
-| `note` | yes | One sentence for the people who look after the app, at most 300 characters: for a pull request or an issue made from the cause and the fix, for `ignored` Claude's reason in plain English, for `new` the reason the run did not happen |
+| `note` | yes | One sentence for the people who look after the app: for a pull request or an issue made from the cause and the fix and at most 300 characters, for `ignored` Claude's reason in plain English and at most 300 characters, for `new` the reason the run did not happen |
 | `summary` | no | Since v1.2.0. Claude's plain summary for a reader with no technical background: one or two sentences saying what went wrong and what was found or proposed. A string of 1 to 400 characters, on one line |
 
 Nothing to do, since v1.3.0:
@@ -420,14 +420,18 @@ The rules for `guidance`:
 - The calling workflow needs no change: it already passes the whole payload.
 - `scripts/triage-render.mjs` reads it from the payload file and puts it in a section of its own in the prompt.
   The note is a person's free text, so it is treated as untrusted: every kind of line break becomes a plain one,
-  control characters become spaces, and every line of it is written behind `> ` between a start line and an end
-  line. Nothing in a note can end its section, start another or be filled as a placeholder.
+  control characters and characters nobody sees become spaces, and every line of it is written behind `>` between
+  a start line and an end line. Nothing in a note can end its section, start another or be filled as a
+  placeholder. That is the copy in the prompt. The payload file Claude also reads holds the note as it was sent,
+  capped, as one JSON string; the prompt says the same rules hold for it there.
 - The prompt tells Claude it is a hint from a person about where to look: weigh it, check it against the code and
   the payload, and answer it in `summary`.
 - It never widens what the triage may do. The allowed tools come from the config alone, and the run still ends in
   a pull request, an issue or nothing to do in the app's repository. A note that asks for anything else (a merge,
   a push to a base branch, a secret) is not followed, and the explanation says it asked.
-- No other step reads it: it is in no pull request or issue body and in nothing the function is told.
+- No other step of the workflow reads it, and no script copies it into a pull request, an issue or the result.
+  Claude answers it, so what the note said may be told again in Claude's own words in `summary` and in the
+  explanation. The note itself is in the run's `.triage` artifact, inside the payload file, for 14 days.
 
 ## An ignored error that happens again
 

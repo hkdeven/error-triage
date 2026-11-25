@@ -466,6 +466,16 @@ test('guidanceOf: cleaned, and capped again here at 2,000 characters', () => {
   // Control characters, characters that reorder text, and half characters are spaces; a tab too.
   const odd = ['a', '\u0000', 'b', '\u001b', 'c', '\t', 'd', String.fromCharCode(0x202e), 'e', String.fromCharCode(0x2066), 'f', String.fromCharCode(0xfeff), 'g', String.fromCharCode(0xd83d), 'h', String.fromCharCode(0x9b), 'i'].join('');
   assert.equal(guidanceOf({ guidance: odd }), 'a b c d e f g h i');
+  // Characters nobody sees are spaces too: the tag block, a soft hyphen, a zero-width space, direction marks.
+  const unseen = [0xe0041, 0xe007f, 0xad, 0x200b, 0x200e, 0x200f, 0x61c, 0x2060].map((c) => `a${String.fromCodePoint(c)}b`).join(' ');
+  assert.equal(guidanceOf({ guidance: unseen }), Array(8).fill('a b').join(' '));
+  // The joiners that scripts and emoji need stay.
+  const joined = `a${String.fromCodePoint(0x200d)}b${String.fromCodePoint(0x200c)}c`;
+  assert.equal(guidanceOf({ guidance: joined }), joined);
+  // A very long run of spaces costs no more than its length.
+  const started = Date.now();
+  assert.equal(guidanceOf({ guidance: `${' '.repeat(200000)}x${' '.repeat(200000)}y` }), 'x');
+  assert.ok(Date.now() - started < 2000, 'cleaning is quick');
   // Lines lose their trailing spaces and long gaps close up.
   assert.equal(guidanceOf({ guidance: 'one  \n\n\n\n\ntwo \t\n three' }), 'one\n\ntwo\n three');
   // The rendered prompt holds at most the cap, however long the note in the payload is.

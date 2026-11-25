@@ -14,8 +14,8 @@
  * leave it, or the check found that nothing needs to change; also every error seen on a developer's own machine,
  * which is never sent). A fixed fingerprint that comes back is sent again, and so is an ignored one, whoever
  * ignored it: it goes back to new with a note. "Comes back" means an error logged after the row was closed
- * (cameBack); errors logged before that and only grouped later are counted and leave it closed. An error from a
- * developer's own machine never reopens anything.
+ * (cameBack); errors logged before that and only grouped later are counted and leave it closed. A group seen only
+ * on a developer's own machine never reopens anything.
  */
 
 export const TRIAGE_STATUSES = ['new', 'dispatched', 'pr_open', 'issue_open', 'fixed', 'ignored'] as const;
@@ -289,7 +289,7 @@ export interface PlanItem {
  * Whether a closed row (fixed or ignored) came back: the group holds at least one error logged after the row was
  * closed. The time it was closed is the row's updated_at, which the callback and a person's own close set and a run
  * leaves alone for as long as the row stays closed (planRun). A time that is missing or cannot be read counts as
- * came back, which is what every closed row did before this check.
+ * came back, which is what a fixed row always did. Times are compared to the millisecond.
  */
 export function cameBack(existing: Pick<TriageRow, 'updated_at'>, group: Pick<TriageGroup, 'lastSeen'>): boolean {
   return !(Date.parse(group.lastSeen) <= Date.parse(existing.updated_at));
@@ -339,7 +339,10 @@ export function planRun(groups: TriageGroup[], existing: Map<string, TriageRow>,
       note: !back ? (before?.note ?? null) : before?.status === 'fixed' ? 'Came back after the fix.' : 'Came back after it was ignored.',
       sample_error_id: group.sample.id,
       dispatched_at: before?.dispatched_at ?? null,
-      updated_at: before && closed && !back ? before.updated_at : nowIso,
+      // A row that stays closed keeps the time it was closed, when that time can be read. A row first written for a
+      // developer's own machine was closed by nobody: it takes the time of its first error, so an error from the
+      // test site or production that was already logged, and is only read by a later run, still opens it.
+      updated_at: before && closed && !back && !Number.isNaN(Date.parse(before.updated_at)) ? before.updated_at : !before && group.local ? group.firstSeen : nowIso,
     };
     return { group, row, send };
   });

@@ -353,6 +353,32 @@ describe('the plan', () => {
       expect(logic.cameBack({ updated_at: '2026-10-29T16:03:00+02:00' }, g)).toBe(false);
       expect(logic.cameBack({ updated_at: '2026-10-29T14:03:00.000Z' }, g)).toBe(false);
       expect(logic.cameBack({ updated_at: '2026-10-29T16:02:59.999+02:00' }, g)).toBe(true);
+      // As a database writes them, with an offset and six decimals: compared to the millisecond.
+      expect(logic.cameBack({ updated_at: '2026-10-29T14:03:00.120000+00:00' }, { lastSeen: '2026-10-29T14:03:00.121000+00:00' })).toBe(true);
+      expect(logic.cameBack({ updated_at: '2026-10-29T14:03:00.121000+00:00' }, { lastSeen: '2026-10-29T14:03:00.120999+00:00' })).toBe(false);
+      expect(logic.cameBack({ updated_at: '2026-10-29T14:03:00.120100+00:00' }, { lastSeen: '2026-10-29T14:03:00.120900+00:00' })).toBe(false);
+    });
+
+    it('a row first written for a developer machine is opened by an error from the site that a later run reads', async () => {
+      // A long log read in two runs: the developer's error at 14:01 first, the site's error at 14:02 in the next.
+      const local = row({ page: 'http://localhost:5177/projects/1', created_at: at('01') });
+      const first = memoryStore([local]);
+      await runTriage(depsOf(first.store, { now: () => new Date(at('15')) }));
+      // Nobody closed it, so its time is its first error's, not the run's.
+      expect(first.triage[0]).toMatchObject({ status: 'ignored', updated_at: at('01') });
+      const live = row({ created_at: at('02') });
+      const second = memoryStore([live], first.triage);
+      expect((await runTriage(depsOf(second.store, { now: () => new Date(at('30')) }))).sent).toEqual([first.triage[0].fingerprint]);
+      expect(first.triage[0]).toMatchObject({ status: 'dispatched', count: 2 });
+    });
+
+    it('a row that stays closed with a time that cannot be read is written with a real time, never the bad one', () => {
+      const [local] = groupByFingerprint([row({ page: 'http://localhost:5177/projects/1', created_at: at('09') })]);
+      for (const bad of ['', 'not a time', null] as unknown as string[]) {
+        const before = { ...closedRow('ignored', bad), fingerprint: local.fingerprint };
+        const [item] = planRun([local], new Map([[local.fingerprint, before]]), NOW);
+        expect(item.row).toMatchObject({ status: 'ignored', updated_at: NOW.toISOString() });
+      }
     });
 
     it('a close time that is missing or cannot be read falls back to what a closed row did before: it comes back', () => {
@@ -381,7 +407,7 @@ describe('the plan', () => {
       expect(triage[0]).toMatchObject({ status: 'dispatched', count: 7, issue_url: links.issue_url });
     });
 
-    it('an error from a developer machine reopens nothing, on a fixed row as on an ignored one', () => {
+    it('a group seen only on a developer machine reopens nothing, on a fixed row as on an ignored one', () => {
       const [local] = groupByFingerprint([row({ page: 'http://localhost:5177/projects/1', created_at: at('09') })]);
       for (const status of ['fixed', 'ignored'] as const) {
         const before = { ...closedRow(status, at('05')), fingerprint: local.fingerprint };

@@ -407,8 +407,9 @@ jobs:
       # because the run did not happen (no sign-in, a refusal, a run that did not finish) never has it. Since
       # v1.3.0 "nothing to do" is status ignored with the reason as the note and the summary on the same terms. It
       # never has a pr_url. It has issue_url only when an earlier run left an issue open for the group (the step
-      # above found it), and only when that address is an issue of this repository; anything else is left out, so
-      # the function never refuses the result over it. Claude's words reach the shell as values (SUMMARY,
+      # above found it), and only when that address is an issue of this repository; anything else is left out. As
+      # with any link, the function takes it when this repository's name is the app's repo as the app spells it.
+      # Claude's words reach the shell as values (SUMMARY,
       # PLAIN_SUMMARY) and jq as arguments, never as part of the script.
       - name: Tell the function
         if: always() && steps.cap.outputs.capped == 'false'

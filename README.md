@@ -446,15 +446,19 @@ before.
 "Happens again" means an error logged after the row was closed, for an ignored row and a fixed row alike:
 
 - The time a row was closed is its `updated_at`. The callback sets it when it writes a result, and an app that
-  lets a person close a row must set it then too.
+  lets a person close a row must set it then too. The app's database must store the `updated_at` a run writes
+  as it is: a trigger that sets it to the current time on every write moves the close time to each run, and
+  errors logged between the close and that run then no longer reopen the row.
 - Errors logged before that time and only grouped afterwards (the run is every quarter hour) are added to the
   count and to the last-seen time, and leave the row closed. While a row stays closed a run does not change its
   `updated_at`, so the time it was closed is not lost.
 - One error logged after that time reopens it.
-- An `updated_at` that is missing or cannot be read as a time counts as "happens again", which is what every
-  closed row did before v1.3.0.
-- An ignored group with no new errors is left as it is. An error seen only on a developer's own machine reopens
-  nothing and is never sent.
+- An `updated_at` that is missing or cannot be read as a time counts as "happens again", which is what a fixed
+  row always did. Times are compared to the millisecond.
+- An ignored group with no new errors is left as it is. A run whose errors for the group all came from a
+  developer's own machine reopens nothing and sends nothing. A row first written for such errors was closed by
+  nobody, so its `updated_at` is the time of its first error, and any later error from the test site or production
+  opens it.
 
 So an error the triage keeps answering with "nothing to do" is looked at again each time it comes back, within the
 daily cap and the five sends a run.

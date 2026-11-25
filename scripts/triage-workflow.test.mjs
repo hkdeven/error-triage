@@ -420,7 +420,7 @@ test('nothing to do: the open issue the step found is its url output, and the fu
     assert.equal('pr_url' in tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, ...env }), false);
 });
 
-test('nothing to do: an address that is not an issue of this repository is left out, so the function never refuses the result', () => {
+test('nothing to do: an address that is not an issue of this repository is left out of the result', () => {
   const plain = { fingerprint: 'a1b2c3d4', status: 'ignored', note: REASON };
   for (const bad of [
     '',

@@ -420,7 +420,8 @@ The rules for `guidance`:
 - The calling workflow needs no change: it already passes the whole payload.
 - `scripts/triage-render.mjs` reads it from the payload file and puts it in a section of its own in the prompt.
   The note is a person's free text, so it is treated as untrusted: every kind of line break becomes a plain one,
-  control characters and characters nobody sees become spaces, and every line of it is written behind `>` between
+  control characters become spaces, the characters Unicode lists as never shown are taken out (the joiners that
+  some scripts and emoji need stay), and every line of it is written behind `>` between
   a start line and an end line. Nothing in a note can end its section, start another or be filled as a
   placeholder. That is the copy in the prompt. The payload file Claude also reads holds the note as it was sent,
   capped, as one JSON string; the prompt says the same rules hold for it there.

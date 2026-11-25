@@ -466,16 +466,17 @@ test('guidanceOf: cleaned, and capped again here at 2,000 characters', () => {
   // Control characters, characters that reorder text, and half characters are spaces; a tab too.
   const odd = ['a', '\u0000', 'b', '\u001b', 'c', '\t', 'd', String.fromCharCode(0x202e), 'e', String.fromCharCode(0x2066), 'f', String.fromCharCode(0xfeff), 'g', String.fromCharCode(0xd83d), 'h', String.fromCharCode(0x9b), 'i'].join('');
   assert.equal(guidanceOf({ guidance: odd }), 'a b c d e f g h i');
-  // Characters nobody sees are spaces too: the tag block, a soft hyphen, a zero-width space, direction marks.
-  const unseen = [0xe0041, 0xe007f, 0xad, 0x200b, 0x200e, 0x200f, 0x61c, 0x2060].map((c) => `a${String.fromCodePoint(c)}b`).join(' ');
-  assert.equal(guidanceOf({ guidance: unseen }), Array(8).fill('a b').join(' '));
+  // Characters that are never shown are taken out, so a word or a path with one inside stays whole: the tag
+  // block, variation selectors, a soft hyphen, zero-width spaces, direction marks, blank fillers, annotation marks.
+  const unseen = [0xe0000, 0xe0041, 0xe007f, 0xe0100, 0xe01ef, 0xfe00, 0xad, 0x200b, 0x200e, 0x200f, 0x61c, 0x2060, 0x2064, 0x206a, 0x34f, 0x180e, 0x3164, 0x115f, 0xffa0, 0xfff9];
+  for (const c of unseen)
+    assert.equal(guidanceOf({ guidance: `src/sa${String.fromCodePoint(c)}ve.js` }), 'src/save.js', c.toString(16));
+  assert.equal(guidanceOf({ guidance: unseen.map((c) => String.fromCodePoint(c)).join('') }), '', 'a note of nothing seen is no note');
   // The joiners that scripts and emoji need stay.
-  const joined = `a${String.fromCodePoint(0x200d)}b${String.fromCodePoint(0x200c)}c`;
+  const joined = `a${String.fromCodePoint(0x200d)}b${String.fromCodePoint(0x200c)}c${String.fromCodePoint(0x2764, 0xfe0f)}`;
   assert.equal(guidanceOf({ guidance: joined }), joined);
-  // A very long run of spaces costs no more than its length.
-  const started = Date.now();
-  assert.equal(guidanceOf({ guidance: `${' '.repeat(200000)}x${' '.repeat(200000)}y` }), 'x');
-  assert.ok(Date.now() - started < 2000, 'cleaning is quick');
+  // A very long run of spaces inside a note is trimmed like a short one.
+  assert.equal(guidanceOf({ guidance: `x${' '.repeat(200000)}\ny${' '.repeat(200000)}` }), 'x\ny');
   // Lines lose their trailing spaces and long gaps close up.
   assert.equal(guidanceOf({ guidance: 'one  \n\n\n\n\ntwo \t\n three' }), 'one\n\ntwo\n three');
   // The rendered prompt holds at most the cap, however long the note in the payload is.

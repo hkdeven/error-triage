@@ -14,6 +14,10 @@
 // (written by Claude, either may be missing), claude.json (the `--output-format json` answer, may be missing or not
 // JSON), diff-stat.txt and diff.patch (the working tree after Claude, outside the folder). Writes pr-body.md or
 // issue-body.md next to them. Prints GitHub Actions outputs, one per line: outcome=pr|issue, title=..., summary=...
+// and, only when Claude wrote one, plain_summary=... Two different things: `summary` is the sentence for the
+// function's note (made here from the cause and the fix, as before); `plain_summary` is Claude's own `summary`
+// from outcome.json, in plain words for a reader with no technical background, which the workflow posts to the
+// function as the top-level `summary` of the result. With none written the line is not printed at all.
 // A pull request needs outcome "fixed" and a diff that is not empty; anything else is an issue, so a run that ends
 // badly still leaves a trace a person can read.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -21,6 +25,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const TITLE_MAX = 70;
+/** The most characters of Claude's plain summary that reach the function. */
+export const PLAIN_SUMMARY_MAX = 400;
 
 /** JSON from a file, or null when the file is missing or not JSON. */
 export function readJson(path) {
@@ -192,7 +198,7 @@ export function buildBody({
   return parts.join('\n\n');
 }
 
-/** One sentence for the function's note column. */
+/** One sentence for the function's note column (the `note` of the result, not its `summary`: see plainSummaryOf). */
 export function summaryOf(outcome, kind) {
   const outcomeKind = field(outcome, 'outcome', 'not_fixed');
   if (kind === 'pr')
@@ -209,6 +215,29 @@ export function summaryOf(outcome, kind) {
     0,
     300,
   );
+}
+
+/**
+ * Claude's plain summary (`summary` in outcome.json: what went wrong and what was found or proposed, for a reader
+ * with no technical background) as the function receives it: trimmed, every run of white space one space, and at
+ * most PLAIN_SUMMARY_MAX characters, cut at the end of a word. A word so long that going back to its start would
+ * drop more than half of the limit (a long address, say) is cut at the limit instead, so a stub is never sent.
+ * Control characters count as white space. '' when Claude wrote none, wrote only white space, or wrote something
+ * that is not text: the caller then leaves the field out, so the function never gets an empty one or a stand-in.
+ */
+export function plainSummaryOf(outcome) {
+  const raw = outcome && typeof outcome.summary === 'string' ? outcome.summary : '';
+  // Control characters, and half of a two-unit character with no other half, are read as a space.
+  const text = oneLine(
+    raw.replace(/[\u0000-\u001f\u007f-\u009f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, ' '),
+  );
+  if (text.length <= PLAIN_SUMMARY_MAX) return text;
+  let cut = text.slice(0, PLAIN_SUMMARY_MAX);
+  // The limit fell inside a word: go back to the last whole one, unless that word is most of what is kept.
+  const space = cut.lastIndexOf(' ');
+  if (text[PLAIN_SUMMARY_MAX] !== ' ' && space >= PLAIN_SUMMARY_MAX / 2) cut = cut.slice(0, space);
+  // Never half of a character that takes two code units.
+  return cut.replace(/[\uD800-\uDBFF]$/, '').trimEnd();
 }
 
 /** The app's words from its triage config file: `docs` and `resultsPage`. A missing or broken file gives neither. */
@@ -230,7 +259,11 @@ export function run(dir, app) {
   const title = titleOf(payload, outcome);
   const body = buildBody({ payload, outcome, explanation, diffStat, claude, exitText, kind, app });
   writeFileSync(join(dir, kind === 'pr' ? 'pr-body.md' : 'issue-body.md'), body);
-  return { outcome: kind, title: oneLine(title), summary: summaryOf(outcome, kind) };
+  const out = { outcome: kind, title: oneLine(title), summary: summaryOf(outcome, kind) };
+  const plain = plainSummaryOf(outcome);
+  // No key at all without one, so no empty output line and no empty field downstream.
+  if (plain) out.plain_summary = plain;
+  return out;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

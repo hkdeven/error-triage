@@ -222,3 +222,95 @@ test('the other callbacks are as before', () => {
   // A run that stopped before the provider was chosen (an install that failed) is "did not finish", as before.
   assert.match(tell({ AI_READY: '' }).note, /^The triage run did not finish: https:\/\/github\.com\/Some-Org\/some-app\/actions\/runs\/42$/);
 });
+
+const PR = 'https://github.com/Some-Org/some-app/pull/8';
+const ISSUE = 'https://github.com/Some-Org/some-app/issues/7';
+const PLAIN = 'Saving a change to a job failed because the planning step was not set up. A fix is proposed.';
+
+test('the plain summary: a pull request or an issue carries it as a top-level summary, and nothing else changes', () => {
+  assert.equal(step('Tell the function').env.PLAIN_SUMMARY, '${{ steps.outcome.outputs.plain_summary }}');
+  assert.deepEqual(tell({ AI_READY: 'true', PR_URL: PR, SUMMARY: 'The note.', PLAIN_SUMMARY: PLAIN }), {
+    fingerprint: 'a1b2c3d4',
+    status: 'pr_open',
+    pr_url: PR,
+    note: 'The note.',
+    summary: PLAIN,
+  });
+  assert.deepEqual(tell({ AI_READY: 'true', ISSUE_URL: ISSUE, SUMMARY: 'The note.', PLAIN_SUMMARY: PLAIN }), {
+    fingerprint: 'a1b2c3d4',
+    status: 'issue_open',
+    issue_url: ISSUE,
+    note: 'The note.',
+    summary: PLAIN,
+  });
+  // Claude's words are a value all the way: quotes, a dollar and a backtick arrive as written and run nothing.
+  const odd = 'It said "no" to $(whoami) and `id`; that\'s all \\ {"summary":1}';
+  assert.equal(tell({ AI_READY: 'true', PR_URL: PR, SUMMARY: 's', PLAIN_SUMMARY: odd }).summary, odd);
+});
+
+test('the plain summary: without one the body is exactly the one before v1.2.0, with no summary key at all', () => {
+  const pr = { fingerprint: 'a1b2c3d4', status: 'pr_open', pr_url: PR, note: 'The note.' };
+  const issue = { fingerprint: 'a1b2c3d4', status: 'issue_open', issue_url: ISSUE, note: 'The note.' };
+  // An empty output (Claude wrote none) and no such output at all (an outcome script from before it existed).
+  for (const none of [{ PLAIN_SUMMARY: '' }, {}]) {
+    assert.deepEqual(tell({ AI_READY: 'true', PR_URL: PR, SUMMARY: 'The note.', ...none }), pr);
+    assert.deepEqual(tell({ AI_READY: 'true', ISSUE_URL: ISSUE, SUMMARY: 'The note.', ...none }), issue);
+  }
+});
+
+test('the plain summary: a result that opened nothing never carries one, even if an output was left', () => {
+  const note = "AWS Bedrock refused the triage's sign-in or model access (docs/error-triage.md); sent again once it is fixed.";
+  for (const env of [{ AI_READY: 'false' }, { AI_READY: 'true', REFUSED_NOTE: note }, { AI_READY: 'true' }, { AI_READY: '' }]) {
+    const body = tell({ ...env, PLAIN_SUMMARY: PLAIN });
+    assert.deepEqual(Object.keys(body), ['fingerprint', 'status', 'note'], JSON.stringify(env));
+    assert.equal(body.status, 'new');
+  }
+});
+
+test('the plain summary: from outcome.json through the outcome script and the step to the body, as the workflow runs them', () => {
+  const read = step('Read the outcome');
+  /** Runs Read the outcome on a folder holding this outcome.json; returns the step outputs. */
+  const outcomeOutputs = (outcome) => {
+    const dir = tmp();
+    const out = join(dir, 'output');
+    writeFileSync(out, '');
+    spawnSync('mkdir', [join(dir, '.triage')]);
+    writeFileSync(join(dir, '.triage/payload.json'), JSON.stringify({ fingerprint: 'a1b2c3d4', kind: 'save', route: '/jobs/:id', message: 'Not saved.' }));
+    if (outcome) writeFileSync(join(dir, '.triage/outcome.json'), JSON.stringify(outcome));
+    writeFileSync(join(dir, '.triage/diff-stat.txt'), ' web/jobs/save.js | 2 +-\n');
+    // The step reads the config from git; here the example app's config is put where the step leaves it.
+    const config = readFileSync(join(root, 'fixtures/example-app/config.json'), 'utf8');
+    writeFileSync(join(dir, 'triage-config.json'), config);
+    const script = read.run.split('\n').filter((l) => !l.startsWith('git show ')).join('\n');
+    assert.ok(script.includes('triage-outcome.mjs'), 'the outcome script is what is left to run');
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, TRIAGE_SHARED: root, RUNNER_TEMP: dir, GITHUB_OUTPUT: out },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return outputs(out);
+  };
+  const base = { outcome: 'fixed', title: 'Jobs save again', fix: 'The save runs first.' };
+  const withIt = outcomeOutputs({ ...base, summary: `  ${PLAIN}\n\n` });
+  assert.equal(withIt.plain_summary, PLAIN);
+  assert.deepEqual(tell({ AI_READY: 'true', PR_URL: PR, SUMMARY: withIt.summary, PLAIN_SUMMARY: withIt.plain_summary }), {
+    fingerprint: 'a1b2c3d4',
+    status: 'pr_open',
+    pr_url: PR,
+    note: 'The save runs first.',
+    summary: PLAIN,
+  });
+  // 400 characters at most reach the function, whole words only.
+  const long = outcomeOutputs({ ...base, summary: `${PLAIN} `.repeat(9) });
+  const sent = tell({ AI_READY: 'true', PR_URL: PR, SUMMARY: long.summary, PLAIN_SUMMARY: long.plain_summary }).summary;
+  assert.ok(sent.length <= 400 && sent.length > 300, String(sent.length));
+  assert.ok(`${PLAIN} `.repeat(9).startsWith(`${sent} `));
+  // Claude wrote none, or left no outcome at all: no output, so no field.
+  for (const outcome of [base, { ...base, summary: ' ' }, null]) {
+    const o = outcomeOutputs(outcome);
+    assert.equal('plain_summary' in o, false);
+    const body = tell({ AI_READY: 'true', ISSUE_URL: ISSUE, SUMMARY: o.summary, PLAIN_SUMMARY: o.plain_summary ?? '' });
+    assert.deepEqual(Object.keys(body), ['fingerprint', 'status', 'issue_url', 'note']);
+  }
+});

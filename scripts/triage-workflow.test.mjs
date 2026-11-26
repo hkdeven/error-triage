@@ -267,17 +267,17 @@ test('the plain summary: a result that opened nothing never carries one, even if
   }
 });
 
-test('the plain summary: from outcome.json through the outcome script and the step to the body, as the workflow runs them', () => {
+/** Runs Read the outcome on a folder holding this outcome.json and this diff stat; returns the step outputs. */
+const outcomeOutputs = (outcome, diffStat = ' web/jobs/save.js | 2 +-\n') => {
   const read = step('Read the outcome');
-  /** Runs Read the outcome on a folder holding this outcome.json; returns the step outputs. */
-  const outcomeOutputs = (outcome) => {
+  {
     const dir = tmp();
     const out = join(dir, 'output');
     writeFileSync(out, '');
     spawnSync('mkdir', [join(dir, '.triage')]);
     writeFileSync(join(dir, '.triage/payload.json'), JSON.stringify({ fingerprint: 'a1b2c3d4', kind: 'save', route: '/jobs/:id', message: 'Not saved.' }));
     if (outcome) writeFileSync(join(dir, '.triage/outcome.json'), JSON.stringify(outcome));
-    writeFileSync(join(dir, '.triage/diff-stat.txt'), ' web/jobs/save.js | 2 +-\n');
+    writeFileSync(join(dir, '.triage/diff-stat.txt'), diffStat);
     // The step reads the config from git; here the example app's config is put where the step leaves it.
     const config = readFileSync(join(root, 'fixtures/example-app/config.json'), 'utf8');
     writeFileSync(join(dir, 'triage-config.json'), config);
@@ -289,8 +289,11 @@ test('the plain summary: from outcome.json through the outcome script and the st
       env: { PATH: process.env.PATH, TRIAGE_SHARED: root, RUNNER_TEMP: dir, GITHUB_OUTPUT: out },
     });
     assert.equal(r.status, 0, r.stderr);
-    return outputs(out);
-  };
+    return { ...outputs(out), dir };
+  }
+};
+
+test('the plain summary: from outcome.json through the outcome script and the step to the body, as the workflow runs them', () => {
   const base = { outcome: 'fixed', title: 'Jobs save again', fix: 'The save runs first.' };
   const withIt = outcomeOutputs({ ...base, summary: `  ${PLAIN}\n\n` });
   assert.equal(withIt.plain_summary, PLAIN);
@@ -313,4 +316,195 @@ test('the plain summary: from outcome.json through the outcome script and the st
     const body = tell({ AI_READY: 'true', ISSUE_URL: ISSUE, SUMMARY: o.summary, PLAIN_SUMMARY: o.plain_summary ?? '' });
     assert.deepEqual(Object.keys(body), ['fingerprint', 'status', 'issue_url', 'note']);
   }
+});
+
+// Nothing to do (v1.3.0).
+const REASON = 'The person was offline when they saved, and the page told them to try again.';
+const NOTHING = { outcome: 'nothing_to_do', title: 'Saving offline shows the right message', reason: REASON, summary: PLAIN, cause: 'The request never left the browser.' };
+
+test('nothing to do: the function is told ignored with the reason and the plain summary, and no link', () => {
+  assert.equal(step('Tell the function').env.OUTCOME, '${{ steps.outcome.outputs.outcome }}');
+  assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, PLAIN_SUMMARY: PLAIN }), {
+    fingerprint: 'a1b2c3d4',
+    status: 'ignored',
+    note: REASON,
+    summary: PLAIN,
+  });
+  // No plain summary: no summary key, as for a pull request or an issue.
+  for (const none of [{ PLAIN_SUMMARY: '' }, {}])
+    assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, ...none }), { fingerprint: 'a1b2c3d4', status: 'ignored', note: REASON });
+  // The reason is a value all the way.
+  const odd = 'It said "no" to $(whoami) and `id`; that\'s all \\ {"status":"fixed"}';
+  assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: odd }), { fingerprint: 'a1b2c3d4', status: 'ignored', note: odd });
+});
+
+test('nothing to do: ignored is never sent without a reason, by another outcome, or when the run did not happen', () => {
+  // No reason reached the step: the run is "did not finish", so the group stays new and is sent again.
+  assert.equal(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: '' }).status, 'new');
+  // An issue or a pull request that was opened wins over the word.
+  assert.equal(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, ISSUE_URL: ISSUE }).status, 'issue_open');
+  assert.equal(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, PR_URL: PR }).status, 'pr_open');
+  // No sign-in and a refusal are still new.
+  assert.equal(tell({ AI_READY: 'false', OUTCOME: 'nothing', SUMMARY: REASON }).status, 'new');
+  assert.equal(tell({ AI_READY: 'true', REFUSED_NOTE: 'Refused.', OUTCOME: 'nothing', SUMMARY: REASON }).status, 'new');
+  // An issue whose step failed before it had a link is "did not finish", not ignored.
+  for (const OUTCOME of ['issue', 'pr', ''])
+    assert.equal(tell({ AI_READY: 'true', OUTCOME, SUMMARY: REASON }).status, 'new', OUTCOME);
+});
+
+test('nothing to do: from outcome.json through the outcome script and the step to the body, as the workflow runs them', () => {
+  const o = outcomeOutputs(NOTHING, '');
+  assert.equal(o.outcome, 'nothing');
+  assert.equal(o.summary, REASON);
+  assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: o.outcome, SUMMARY: o.summary, PLAIN_SUMMARY: o.plain_summary }), {
+    fingerprint: 'a1b2c3d4',
+    status: 'ignored',
+    note: REASON,
+    summary: PLAIN,
+  });
+  assert.match(readFileSync(join(o.dir, '.triage/nothing-body.md'), 'utf8'), /^Left by the Error triage workflow/);
+  // Short of the bar (a change in the tree, or no reason) it is an issue, as before v1.3.0.
+  assert.equal(outcomeOutputs(NOTHING).outcome, 'issue');
+  assert.equal(outcomeOutputs({ ...NOTHING, reason: ' ' }, '').outcome, 'issue');
+});
+
+test('nothing to do: neither the pull request step nor the issue step runs, and only the comment step does', () => {
+  assert.ok(step('Open the pull request').if.endsWith("steps.outcome.outputs.outcome == 'pr'"));
+  assert.ok(step('Open the issue').if.endsWith("steps.outcome.outputs.outcome == 'issue'"));
+  assert.equal(step('Say nothing needs to change on the open issue').if, "steps.cap.outputs.capped == 'false' && steps.outcome.outputs.outcome == 'nothing'");
+});
+
+/** Runs the comment step with a gh that answers `listed` to `issue list` and records every call it gets. */
+const sayNothing = (listed, { listFails = false, commentFails = false } = {}) => {
+  const dir = tmp();
+  const calls = join(dir, 'calls.txt');
+  writeFileSync(calls, '');
+  writeFileSync(
+    join(dir, 'gh'),
+    `#!/bin/bash\nprintf '%s\\n' "$*" >> "${calls}"\nif [ "$1 $2" = "issue list" ]; then ${listFails ? 'exit 1' : `printf '%s' "${listed}"`}; fi\nif [ "$1 $2" = "issue comment" ]; then ${commentFails ? 'exit 1' : 'exit 0'}; fi\n`,
+  );
+  chmodSync(join(dir, 'gh'), 0o755);
+  const out = join(dir, 'output');
+  writeFileSync(out, '');
+  const r = bash(step('Say nothing needs to change on the open issue').run, {
+    FINGERPRINT: 'a1b2c3d4',
+    GITHUB_REPOSITORY: 'Some-Org/some-app',
+    GH_TOKEN: 'test-token',
+    GITHUB_OUTPUT: out,
+    PATH: `${dir}:${process.env.PATH}`,
+  });
+  return { status: r.status, text: r.stdout, calls: readFileSync(calls, 'utf8').split('\n').filter(Boolean), out: outputs(out) };
+};
+
+test('nothing to do: the open issue the step found is its url output, and the function gets it as issue_url with ignored', () => {
+  assert.equal(step('Tell the function').env.OPEN_ISSUE_URL, '${{ steps.nothing.outputs.url }}');
+  assert.ok(SHARED.includes('      - name: Say nothing needs to change on the open issue\n        if: steps.cap.outputs.capped == \'false\' && steps.outcome.outputs.outcome == \'nothing\'\n        id: nothing\n'));
+  // Found and commented, found and the comment failed (the issue is still open): the link either way.
+  assert.deepEqual(sayNothing(ISSUE).out, { url: ISSUE });
+  assert.deepEqual(sayNothing(ISSUE, { commentFails: true }).out, { url: ISSUE });
+  // None open, or the lookup failed: no output, so no link.
+  assert.deepEqual(sayNothing('').out, {});
+  assert.deepEqual(sayNothing('', { listFails: true }).out, {});
+  // From the step to the body.
+  const found = sayNothing(ISSUE).out.url;
+  assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, PLAIN_SUMMARY: PLAIN, OPEN_ISSUE_URL: found }), {
+    fingerprint: 'a1b2c3d4',
+    status: 'ignored',
+    issue_url: ISSUE,
+    note: REASON,
+    summary: PLAIN,
+  });
+  assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, OPEN_ISSUE_URL: found }), { fingerprint: 'a1b2c3d4', status: 'ignored', issue_url: ISSUE, note: REASON });
+  // Never a pr_url with ignored, whatever else is set.
+  for (const env of [{ OPEN_ISSUE_URL: found }, { OPEN_ISSUE_URL: PR }, {}])
+    assert.equal('pr_url' in tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, ...env }), false);
+});
+
+test('nothing to do: an address that is not an issue of this repository is left out of the result', () => {
+  const plain = { fingerprint: 'a1b2c3d4', status: 'ignored', note: REASON };
+  for (const bad of [
+    '',
+    PR,
+    'https://github.com/Other-Org/some-app/issues/7',
+    'https://github.com/Some-Org/some-app-two/issues/7',
+    'https://github.com/Some-Org/some-app/issues/7/extra',
+    'https://github.com/Some-Org/some-app/issues/7?x=1',
+    'https://github.com/Some-Org/some-app/issues/',
+    'https://github.com/Some-Org/some-app/issues/seven',
+    'https://example.test/https://github.com/Some-Org/some-app/issues/7',
+    'https://github.com/Some-Org/some-app/issues/7\nhttps://example.test',
+    'https://github.com/Some-Org/some-app/issues/7 "$(whoami)"',
+  ])
+    assert.deepEqual(tell({ AI_READY: 'true', OUTCOME: 'nothing', SUMMARY: REASON, OPEN_ISSUE_URL: bad }), plain, bad);
+  // It belongs to "nothing to do" only: the other results are as they were.
+  assert.deepEqual(tell({ AI_READY: 'true', PR_URL: PR, SUMMARY: 'The note.', OPEN_ISSUE_URL: ISSUE }), { fingerprint: 'a1b2c3d4', status: 'pr_open', pr_url: PR, note: 'The note.' });
+  assert.deepEqual(Object.keys(tell({ AI_READY: 'true', OPEN_ISSUE_URL: ISSUE })), ['fingerprint', 'status', 'note']);
+});
+
+test('nothing to do: an issue an earlier run left open gets the reason as a comment and stays open; with none, nothing is opened', () => {
+  const withIssue = sayNothing(ISSUE);
+  assert.equal(withIssue.status, 0);
+  assert.deepEqual(withIssue.calls, [
+    'issue list --repo Some-Org/some-app --label auto-triage --state open --search a1b2c3d4 in:title --json url --jq .[0].url // empty',
+    `issue comment ${ISSUE} --body-file .triage/nothing-body.md`,
+  ]);
+  assert.match(withIssue.text, /stays open/);
+  const none = sayNothing('');
+  assert.equal(none.status, 0);
+  assert.equal(none.calls.length, 1, 'only the lookup');
+  assert.match(none.text, /No issue is open for a1b2c3d4; nothing was opened\./);
+  // A lookup or a comment that fails is a warning: the step passes, so the function is still told.
+  const noList = sayNothing('', { listFails: true });
+  assert.equal(noList.status, 0);
+  assert.equal(noList.calls.length, 1);
+  assert.match(noList.text, /^::warning::/m);
+  const noComment = sayNothing(ISSUE, { commentFails: true });
+  assert.equal(noComment.status, 0);
+  assert.match(noComment.text, /^::warning::The reason could not be added/m);
+});
+
+// A note from a person (guidance, v1.3.0).
+test('guidance: the payload file is as it came without a note or with a short one, and a long note is capped at 2,000', () => {
+  /** Runs Write the payload for Claude; returns the file it left. */
+  const written = (payload) => {
+    const dir = tmp();
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step('Write the payload for Claude').run], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, PAYLOAD: payload },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return readFileSync(join(dir, '.triage/payload.json'), 'utf8');
+  };
+  const group = { fingerprint: 'a1b2c3d4', count: 2, sample: { page: 'https://example.test/jobs/1' } };
+  // Byte for byte, spacing included: nothing is rewritten unless a note is over the cap.
+  for (const payload of [group, { ...group, guidance: 'Look at the save.' }, { ...group, guidance: 'x'.repeat(2000) }, { ...group, guidance: 7 }, { ...group, guidance: null }]) {
+    const text = JSON.stringify(payload, null, 3);
+    assert.equal(written(text), text);
+  }
+  const capped = JSON.parse(written(JSON.stringify({ ...group, guidance: `${'x'.repeat(2000)}${'y'.repeat(900)}` })));
+  assert.deepEqual(capped, { ...group, guidance: 'x'.repeat(2000) });
+  // The note is a value: quotes, a dollar and a backtick arrive as written and run nothing.
+  const odd = 'It said "no" to $(whoami) and `id`; that\'s all \\ {"guidance":1}';
+  assert.equal(JSON.parse(written(JSON.stringify({ ...group, guidance: odd }))).guidance, odd);
+  assert.equal(JSON.parse(written(JSON.stringify({ ...group, guidance: `${odd}${'z'.repeat(3000)}` }))).guidance.length, 2000);
+});
+
+test('guidance: only the prompt reads the note; no other step of the workflow names it', () => {
+  const steps = SHARED.slice(SHARED.indexOf('    steps:')).split('\n').filter((l) => !/^\s*#/.test(l));
+  const naming = steps.filter((l) => /guidance/i.test(l));
+  // The two lines of the payload step that cap it; the renderer gets the whole payload file.
+  assert.equal(naming.length, 2, naming.join('\n'));
+  for (const l of naming) assert.match(l, /^\s+(if jq -e |jq -c )/);
+  // It is never an input, an env value or an expression, so it reaches no shell line and no gh or curl call.
+  assert.doesNotMatch(SHARED, /\$\{\{[^}]*guidance[^}]*\}\}|GUIDANCE/);
+});
+
+test('the commands of the workflow never close or merge anything, for any outcome', () => {
+  const live = SHARED.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert.doesNotMatch(live, /gh (issue|pr) (close|delete|merge|lock|reopen|ready)\b/);
+  assert.doesNotMatch(live, /--(state|add-label|remove-label) (closed|merged)\b|gh api\b|--delete-branch|--auto\b/);
+  // Every gh call the workflow makes is one of these.
+  const calls = [...live.matchAll(/\bgh ([a-z]+ [a-z]+)/g)].map((m) => m[1]);
+  assert.deepEqual([...new Set(calls)].sort(), ['issue comment', 'issue create', 'issue list', 'label create', 'pr create', 'pr edit', 'pr list', 'run list']);
 });

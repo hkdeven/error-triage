@@ -4,8 +4,13 @@
 // the list of tools Claude may use, which is the fixed list plus one Bash rule per check the config allows.
 // App-neutral: nothing here names an app; the config, the template and the base branch are arguments.
 //
-//   node scripts/triage-render.mjs prompt <config.json> <template.md> <base branch>
+//   node scripts/triage-render.mjs prompt <config.json> <template.md> <base branch> [payload.json]
 //   node scripts/triage-render.mjs tools <config.json>
+//
+// The payload is optional and read for one thing only (since v1.3.0): `guidance`, a note a person at the app wrote
+// about what an earlier run missed. With a note, the template's `{{#guidance}}` ... `{{/guidance}}` section is kept
+// and `{{guidance}}` in it is the note, cleaned, capped and fenced (guidanceOf, fenceGuidance). With no payload, no
+// note or an empty one, that section is left out whole and the prompt is the one a run without a note always got.
 //
 // The config: { app, repo, docs, resultsPage, codeFolders, checks, prompt: { parts, routeExample, runOneTest, exampleChecks,
 // exampleNotRun, exampleFiles } }. `prompt.parts` is a folder beside the config; `{{part:<name>}}` in the template is
@@ -54,26 +59,90 @@ export function valuesOf(config, baseBranch) {
   };
 }
 
+/** The most characters of a person's note that reach the prompt. The app caps it at the same number first. */
+export const GUIDANCE_MAX = 2000;
+/** The lines around a fenced note. Neither can come from the note: every line of the note begins with ">". */
+export const GUIDANCE_START = '----- The note from a person starts here. Every line of it begins with ">". -----';
+export const GUIDANCE_END = '----- The note from a person ends here. -----';
+/** The unseen characters a note keeps: the zero-width non-joiner and joiner, and the emoji variation selector. */
+const GUIDANCE_KEPT = [0x200c, 0x200d, 0xfe0f];
+
+/**
+ * The note a person wrote (`guidance`, a top-level string of the dispatch payload) as the prompt may carry it, or ''
+ * when there is none: not a string, empty, or only white space. It is someone's free text, so it is cleaned before
+ * it goes anywhere near the prompt: every kind of line break is one plain line break, every other control
+ * character, every character that reorders text on screen and every half of a two-unit character is a space, the
+ * characters Unicode lists as never shown are taken out (the joiners some scripts and emoji need are left), lines
+ * lose their trailing spaces, three or more
+ * line breaks are two, and at most GUIDANCE_MAX characters are kept. This is the copy in the prompt; the payload
+ * file Claude reads holds the note as it was sent, capped by the workflow.
+ */
+export function guidanceOf(payload) {
+  const raw =
+    payload && typeof payload === 'object' && typeof payload.guidance === 'string' ? payload.guidance : '';
+  const text = raw
+    .replace(/\r\n?|[\u000b\u000c\u0085\u2028\u2029]/g, '\n')
+    .replace(
+      /[\u0000-\u0009\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+      ' ',
+    )
+    // Characters that are never shown (Unicode's own list: the tag block, variation selectors, soft hyphens,
+    // zero-width spaces, direction marks, blank fillers) are taken out, not spaced, so a word or a path pasted
+    // with one inside it stays whole. The two joiners and the emoji selector are kept: scripts and emoji need them.
+    .replace(/\p{Default_Ignorable_Code_Point}|[\u{FFF9}-\u{FFFB}]/gu, (c) =>
+      GUIDANCE_KEPT.includes(c.codePointAt(0)) ? c : '',
+    )
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  // Counted in whole characters, so a character that takes two code units is never cut in half.
+  return Array.from(text).slice(0, GUIDANCE_MAX).join('').trim();
+}
+
+/**
+ * A cleaned note inside its fence: a start line, the note with "> " before every line (a bare ">" for an empty
+ * one), an end line. Whatever the note holds (the end line itself, a heading, a code fence, a placeholder), it
+ * stays on lines that begin with ">", so it cannot close its own section or start another.
+ */
+export function fenceGuidance(note) {
+  return [
+    GUIDANCE_START,
+    ...note.split('\n').map((line) => (line ? `> ${line}` : '>')),
+    GUIDANCE_END,
+  ].join('\n');
+}
+
 /**
  * The template with every `{{name}}` and `{{part:name}}` filled. `parts` maps a part's name to its text. Filled text
- * is never read again for placeholders.
+ * is never read again for placeholders. `guidance` is a person's note as the payload carries it, or nothing: with
+ * one, each `{{#guidance}}` ... `{{/guidance}}` section of the template stays and `{{guidance}}` is the fenced note;
+ * without one, each such section is taken out whole, with its two marker lines.
  */
-export function renderPrompt(template, config, baseBranch, parts) {
+export function renderPrompt(template, config, baseBranch, parts, guidance) {
   const values = valuesOf(config, baseBranch);
+  const note = guidanceOf({ guidance });
   const used = new Set();
-  const out = template.replace(/\{\{([a-z_]+|part:[a-z0-9-]+)\}\}/g, (_, key) => {
-    used.add(key);
-    if (key.startsWith('part:')) {
-      const name = key.slice(5);
-      if (typeof parts[name] !== 'string')
-        throw new Error(`The prompt asks for the part "${name}" and the app has none.`);
-      return parts[name].replace(/\n+$/, '');
-    }
-    if (!(key in values))
-      throw new Error(`The prompt has a placeholder nothing fills: {{${key}}}.`);
-    return values[key];
-  });
-  const left = /\{\{[^}]*\}\}/.exec(out);
+  const body = template.replace(/\{\{#guidance\}\}\n([^]*?)\{\{\/guidance\}\}\n/g, (_, inner) =>
+    note ? inner : '',
+  );
+  const fill = (fenced) =>
+    body.replace(/\{\{([a-z_]+|part:[a-z0-9-]+)\}\}/g, (_, key) => {
+      used.add(key);
+      if (key.startsWith('part:')) {
+        const name = key.slice(5);
+        if (typeof parts[name] !== 'string')
+          throw new Error(`The prompt asks for the part "${name}" and the app has none.`);
+        return parts[name].replace(/\n+$/, '');
+      }
+      if (key === 'guidance' && note) return fenced;
+      if (!(key in values))
+        throw new Error(`The prompt has a placeholder nothing fills: {{${key}}}.`);
+      return values[key];
+    });
+  // Holes are looked for with the note left out, so nothing a person wrote can be taken for one.
+  const left = /\{\{[^}]*\}\}/.exec(fill(''));
   if (left && !Object.values(parts).some((t) => t.includes(left[0])))
     throw new Error(`The prompt has a placeholder nothing fills: ${left[0]}.`);
   const idle = [
@@ -81,9 +150,10 @@ export function renderPrompt(template, config, baseBranch, parts) {
     ...Object.keys(parts)
       .filter((k) => !used.has(`part:${k}`))
       .map((k) => `part:${k}`),
+    ...(note && !used.has('guidance') ? ['guidance'] : []),
   ];
   if (idle.length) throw new Error(`The prompt never uses: ${idle.join(', ')}.`);
-  return out;
+  return note ? fill(fenceGuidance(note)) : fill('');
 }
 
 /**
@@ -113,19 +183,40 @@ export function loadConfig(configPath) {
   return { config, parts };
 }
 
+/**
+ * `guidance` of the payload file as it was written, or undefined: no path, no file, not JSON, or no such string. A
+ * payload that cannot be read is not this script's to report (the workflow's payload step does), so the prompt is
+ * then the one without a note.
+ */
+export function readGuidance(payloadPath) {
+  if (!payloadPath || !existsSync(payloadPath)) return undefined;
+  try {
+    const payload = JSON.parse(readFileSync(payloadPath, 'utf8'));
+    return payload && typeof payload.guidance === 'string' ? payload.guidance : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const [what, configPath, templatePath, baseBranch] = process.argv.slice(2);
+  const [what, configPath, templatePath, baseBranch, payloadPath] = process.argv.slice(2);
   try {
     if (what === 'prompt' && configPath && templatePath) {
       const { config, parts } = loadConfig(configPath);
       process.stdout.write(
-        renderPrompt(readFileSync(templatePath, 'utf8'), config, baseBranch, parts),
+        renderPrompt(
+          readFileSync(templatePath, 'utf8'),
+          config,
+          baseBranch,
+          parts,
+          readGuidance(payloadPath),
+        ),
       );
     } else if (what === 'tools' && configPath) {
       process.stdout.write(`${allowedTools(loadConfig(configPath).config)}\n`);
     } else {
       throw new Error(
-        'Use: triage-render.mjs prompt <config.json> <template.md> <base branch> | tools <config.json>',
+        'Use: triage-render.mjs prompt <config.json> <template.md> <base branch> [payload.json] | tools <config.json>',
       );
     }
   } catch (e) {

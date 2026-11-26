@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The last step of the triage workflow (.github/workflows/triage.yml) before GitHub is touched: reads the
 // dispatch payload, Claude's outcome and explanation, Claude's own JSON answer and the diff, decides whether the
-// run opens a pull request or an issue, and writes the body for it.
+// run opens a pull request or an issue, or (since v1.3.0) nothing because nothing needs to change, and writes the
+// body for it.
 //
 //   node scripts/triage-outcome.mjs <folder> <config.json>
 //
@@ -12,14 +13,18 @@
 //
 // Reads from the folder: payload.json (the repository_dispatch client_payload), outcome.json and explanation.md
 // (written by Claude, either may be missing), claude.json (the `--output-format json` answer, may be missing or not
-// JSON), diff-stat.txt and diff.patch (the working tree after Claude, outside the folder). Writes pr-body.md or
-// issue-body.md next to them. Prints GitHub Actions outputs, one per line: outcome=pr|issue, title=..., summary=...
+// JSON), diff-stat.txt and diff.patch (the working tree after Claude, outside the folder). Writes pr-body.md,
+// issue-body.md or nothing-body.md next to them. Prints GitHub Actions outputs, one per line:
+// outcome=pr|issue|nothing, title=..., summary=...
 // and, only when Claude wrote one, plain_summary=... Two different things: `summary` is the sentence for the
 // function's note (made here from the cause and the fix, as before); `plain_summary` is Claude's own `summary`
 // from outcome.json, in plain words for a reader with no technical background, which the workflow posts to the
 // function as the top-level `summary` of the result. With none written the line is not printed at all.
-// A pull request needs outcome "fixed" and a diff that is not empty; anything else is an issue, so a run that ends
-// badly still leaves a trace a person can read.
+// A pull request needs outcome "fixed" and a diff that is not empty. Nothing is opened ("nothing") only when
+// Claude wrote outcome "nothing_to_do" with a `reason` and left the tree as it was: the workflow then tells the
+// function the group is ignored, with the reason as the note, and nothing-body.md is what it says on an issue an
+// earlier run left open. Anything else is an issue, so a run that ends badly, or one that says nothing needs to
+// change without saying why, still leaves a trace a person can read.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,11 +71,15 @@ export function titleOf(payload, outcome) {
   return `${cut} (${fp})`;
 }
 
-/** The decision: a pull request only for a fixed outcome with a change in the tree. */
+/**
+ * The decision: a pull request only for a fixed outcome with a change in the tree; nothing at all only for
+ * "nothing_to_do" with a reason and no change in the tree; an issue for everything else.
+ */
 export function decide(outcome, diffStat) {
   const changed = diffStat.trim().length > 0;
   const kind = field(outcome, 'outcome', 'not_fixed');
   if (kind === 'fixed' && changed) return 'pr';
+  if (kind === 'nothing_to_do' && !changed && field(outcome, 'reason')) return 'nothing';
   return 'issue';
 }
 
@@ -156,6 +165,14 @@ export function buildBody({
     parts.push(
       `Opened by the Error triage workflow from the error log (${docs}). Review it like any other change; nothing merges on its own.`,
     );
+  } else if (kind === 'nothing') {
+    parts.push(
+      `Left by the Error triage workflow from the error log (${docs}). Claude looked at this error again and found that nothing needs to change; the reason is below. The triage closes nothing: a person decides whether to close this.`,
+    );
+  } else if (outcomeKind === 'nothing_to_do') {
+    parts.push(
+      `Opened by the Error triage workflow from the error log (${docs}). Claude said nothing needs to change, but ${diffStat.trim() ? 'left a change in the tree' : 'gave no reason'}, so this is an issue for a person to check.`,
+    );
   } else if (outcomeKind === 'not_reproduced') {
     parts.push(
       `Opened by the Error triage workflow from the error log (${docs}). Claude could not make this fail from the payload; what it found is below.`,
@@ -178,6 +195,8 @@ export function buildBody({
   const cause = field(outcome, 'cause');
   const fix = field(outcome, 'fix');
   const test = field(outcome, 'test');
+  const reason = outcomeKind === 'nothing_to_do' ? field(outcome, 'reason') : '';
+  if (reason) facts.push(`Why nothing needs to change: ${reason}`);
   if (cause) facts.push(`Cause: ${cause}`);
   if (fix) facts.push(`Fix: ${fix}`);
   if (test) facts.push(`Test: ${test}`);
@@ -192,7 +211,11 @@ export function buildBody({
   }
   if (diffStat.trim()) parts.push(`## Files\n\n\`\`\`\n${diffStat.trim()}\n\`\`\``);
   const facts2 = runFacts(claude, exitText);
-  parts.push(
+  if (kind === 'nothing')
+    parts.push(
+      `---\n${['Error triage workflow', facts2].filter(Boolean).join('; ')}. This run opened no pull request and no issue.`,
+    );
+  else parts.push(
     `---\n${['Error triage workflow', facts2].filter(Boolean).join('; ')}. The branch is \`triage/${payload?.fingerprint ?? 'unknown'}\`; ${resultsPage} shows this link beside every row of the group.`,
   );
   return parts.join('\n\n');
@@ -206,6 +229,8 @@ export function summaryOf(outcome, kind) {
       0,
       300,
     );
+  // Nothing to do: the note is Claude's reason, as it wrote it.
+  if (kind === 'nothing') return oneLine(field(outcome, 'reason')).slice(0, 300);
   if (outcomeKind === 'not_reproduced')
     return oneLine(`Could not be reproduced from the payload. ${field(outcome, 'cause')}`).slice(
       0,
@@ -258,7 +283,7 @@ export function run(dir, app) {
   const kind = decide(outcome, diffStat);
   const title = titleOf(payload, outcome);
   const body = buildBody({ payload, outcome, explanation, diffStat, claude, exitText, kind, app });
-  writeFileSync(join(dir, kind === 'pr' ? 'pr-body.md' : 'issue-body.md'), body);
+  writeFileSync(join(dir, `${kind}-body.md`), body);
   const out = { outcome: kind, title: oneLine(title), summary: summaryOf(outcome, kind) };
   const plain = plainSummaryOf(outcome);
   // No key at all without one, so no empty output line and no empty field downstream.

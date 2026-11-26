@@ -14,7 +14,10 @@ name: Triage
 # function the group is still new and opens nothing, and the same when the provider refuses the sign-in or the
 # model), and opens a pull request into the base branch on triage/<fingerprint> with the smallest fix, its test
 # and a plain explanation (label auto-triage, never merged here), or an issue with what Claude found when it could
-# not reproduce or fix it (scripts/triage-outcome.mjs decides and writes the body). Then it tells the app's
+# not reproduce or fix it (scripts/triage-outcome.mjs decides and writes the body). Since v1.3.0 there is a third
+# end: when Claude shows that nothing needs to change, nothing is opened, the reason is added as a comment to an
+# issue an earlier run left open, and the function is told the group is ignored with the reason. This workflow
+# never closes an issue or a pull request and never merges. Then it tells the app's
 # function the outcome (POST to the result address with the callback secret in x-triage-secret).
 #
 # The token this runs with is the caller's: the caller grants contents, pull-requests and issues write and actions
@@ -29,7 +32,7 @@ on:
         required: false
         default: ''
       payload:
-        description: The group as JSON (fingerprint, count, kind, route, message, first_seen, last_seen, sample), written to .triage/payload.json for Claude.
+        description: The group as JSON (fingerprint, count, kind, route, message, first_seen, last_seen, sample, and optionally guidance, a person's note about what an earlier run missed), written to .triage/payload.json for Claude.
         type: string
         required: true
       caller-workflow:
@@ -222,6 +225,12 @@ jobs:
         run: |
           mkdir -p .triage
           printf '%s' "$PAYLOAD" > .triage/payload.json
+          # A person's note (guidance, since v1.3.0) is capped here as the app caps it, at 2,000 characters. A
+          # payload with no note, or a note within the cap, stays byte for byte as it came.
+          if jq -e '(.guidance? | type) == "string" and (.guidance | length) > 2000' .triage/payload.json > /dev/null 2>&1; then
+            jq -c '.guidance |= .[0:2000]' .triage/payload.json > .triage/payload.capped.json
+            mv .triage/payload.capped.json .triage/payload.json
+          fi
           jq . .triage/payload.json
 
       # Bedrock when the three AWS secrets are set; else the Claude API when ANTHROPIC_API_KEY is; else none, and
@@ -251,11 +260,15 @@ jobs:
       # The prompt is the shared template with the app's config filled in; the allowed tools are the fixed list
       # plus one Bash rule per check the config allows. Both are written outside the checkout and outside .triage,
       # so neither the diff nor the uploaded folder changes. A config the renderer refuses stops the run here.
+      # The payload is read for one thing (since v1.3.0): guidance, a note a person at the app wrote about what an
+      # earlier run missed. With one, the prompt gains a section holding it, cleaned, capped and fenced so that
+      # it cannot end its own section; it is a hint and never changes the allowed tools or what the run may do.
+      # With none the prompt is the same as without the payload.
       - name: Render the prompt and the allowed tools
         if: steps.cap.outputs.capped == 'false' && steps.key.outputs.ready == 'true'
         run: |
           set -euo pipefail
-          node "$TRIAGE_SHARED/scripts/triage-render.mjs" prompt "$TRIAGE_CONFIG" "$TRIAGE_SHARED/prompt/PROMPT.template.md" "$BASE_BRANCH" > "$RUNNER_TEMP/triage-prompt.md"
+          node "$TRIAGE_SHARED/scripts/triage-render.mjs" prompt "$TRIAGE_CONFIG" "$TRIAGE_SHARED/prompt/PROMPT.template.md" "$BASE_BRANCH" .triage/payload.json > "$RUNNER_TEMP/triage-prompt.md"
           node "$TRIAGE_SHARED/scripts/triage-render.mjs" tools "$TRIAGE_CONFIG" > "$RUNNER_TEMP/triage-tools.txt"
           echo "Allowed tools: $(cat "$RUNNER_TEMP/triage-tools.txt")"
 
@@ -307,8 +320,9 @@ jobs:
           set -euo pipefail
           node "$TRIAGE_SHARED/scripts/triage-access.mjs" .triage "$PROVIDER" "$TRIAGE_DOCS" | tee -a "$GITHUB_OUTPUT"
 
-      # Reads the payload, Claude's outcome and the diff; writes .triage/pr-body.md or .triage/issue-body.md and
-      # says which (outcome=pr | issue) with the title. The app's words in the body (docs, resultsPage) come from
+      # Reads the payload, Claude's outcome and the diff; writes .triage/pr-body.md, .triage/issue-body.md or
+      # .triage/nothing-body.md and says which (outcome=pr | issue | nothing) with the title. nothing is only for
+      # Claude's "nothing_to_do" with a reason and a clean tree. The app's words in the body (docs, resultsPage) come from
       # its triage config as the base branch has it, not as Claude may have left it in the working tree.
       # Two outputs with close names: summary is the sentence for the function's note; plain_summary is Claude's
       # own summary in plain words (summary in outcome.json), there only when Claude wrote one.
@@ -365,17 +379,45 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Issue: $url"
 
+      # Nothing to do (since v1.3.0): no pull request and no new issue. When an earlier run left an issue open for
+      # the group, the reason is added to it as a comment and the issue stays open: nothing here closes an issue
+      # or a pull request. A lookup or a comment that fails is a warning, and the function is still told. The open
+      # issue's address is this step's url output, comment or no comment, so the function keeps the link to it.
+      - name: Say nothing needs to change on the open issue
+        if: steps.cap.outputs.capped == 'false' && steps.outcome.outputs.outcome == 'nothing'
+        id: nothing
+        env:
+          GH_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN || github.token }}
+        run: |
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --label auto-triage --state open --search "$FINGERPRINT in:title" --json url --jq '.[0].url // empty')" || { echo "::warning::The open issues could not be read; no comment was left."; exit 0; }
+          if [ -z "$existing" ]; then
+            echo "No issue is open for $FINGERPRINT; nothing was opened."
+            exit 0
+          fi
+          echo "url=$existing" >> "$GITHUB_OUTPUT"
+          if gh issue comment "$existing" --body-file .triage/nothing-body.md; then
+            echo "The reason was added to $existing, which stays open."
+          else
+            echo "::warning::The reason could not be added to $existing."
+          fi
+
       # The result as the function gets it: fingerprint, status, the link and the note, as always. Since v1.2.0 a
       # pull request or an issue also carries summary, Claude's plain summary, when Claude wrote one; without one
       # the field is not in the body at all (never empty, never a stand-in), and a result that opens nothing
-      # (no sign-in, a refusal, a run that did not finish) never has it. It reaches the shell as a value
-      # (PLAIN_SUMMARY) and jq as an argument, never as part of the script.
+      # because the run did not happen (no sign-in, a refusal, a run that did not finish) never has it. Since
+      # v1.3.0 "nothing to do" is status ignored with the reason as the note and the summary on the same terms. It
+      # never has a pr_url. It has issue_url only when an earlier run left an issue open for the group (the step
+      # above found it), and only when that address is an issue of this repository; anything else is left out. As
+      # with any link, the function takes it when this repository's name is the app's repo as the app spells it.
+      # Claude's words reach the shell as values (SUMMARY,
+      # PLAIN_SUMMARY) and jq as arguments, never as part of the script.
       - name: Tell the function
         if: always() && steps.cap.outputs.capped == 'false'
         env:
           TRIAGE_CALLBACK_SECRET: ${{ secrets.TRIAGE_CALLBACK_SECRET }}
           PR_URL: ${{ steps.pr.outputs.url }}
           ISSUE_URL: ${{ steps.issue.outputs.url }}
+          OPEN_ISSUE_URL: ${{ steps.nothing.outputs.url }}
           OUTCOME: ${{ steps.outcome.outputs.outcome }}
           SUMMARY: ${{ steps.outcome.outputs.summary }}
           PLAIN_SUMMARY: ${{ steps.outcome.outputs.plain_summary }}
@@ -391,6 +433,8 @@ jobs:
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$PR_URL" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" '{fingerprint:$fp,status:"pr_open",pr_url:$url,note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
           elif [ -n "$ISSUE_URL" ]; then
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg url "$ISSUE_URL" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" '{fingerprint:$fp,status:"issue_open",issue_url:$url,note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
+          elif [ "$OUTCOME" = "nothing" ] && [ -n "$SUMMARY" ]; then
+            body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "$SUMMARY" --arg plain "${PLAIN_SUMMARY:-}" --arg open "${OPEN_ISSUE_URL:-}" --arg issues "https://github.com/$GITHUB_REPOSITORY/issues/" '{fingerprint:$fp,status:"ignored"} + (if ($open | startswith($issues)) and ($open | ltrimstr($issues) | test("\\A[0-9]+\\z")) then {issue_url:$open} else {} end) + {note:$note} + (if $plain == "" then {} else {summary:$plain} end)')"
           else
             run_url="https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             body="$(jq -cn --arg fp "$FINGERPRINT" --arg note "The triage run did not finish: $run_url" '{fingerprint:$fp,status:"new",note:$note}')"

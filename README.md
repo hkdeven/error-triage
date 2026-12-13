@@ -1,6 +1,6 @@
 # error-triage
 
-Shared automatic error triage for A360 and, later, the Manufacturing Tool.
+Shared automatic error triage.
 
 ## What this is
 
